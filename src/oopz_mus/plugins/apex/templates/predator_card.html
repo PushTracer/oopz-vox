@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<!--
+  Apex 猎杀者分数线卡片模板（热加载：修改保存后直接发 `猎杀线` 立即生效，无需重启容器！）
+  可用占位符：
+    {{font_stack}}            字体栈
+    {{predator_boxes_html}}   各平台猎杀线格子 HTML
+    {{updated_at}}            查询时间
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: transparent;
+    font-family: {{font_stack}};
+    color: #f4f4f5;
+  }
+  #card {
+    width: 780px;
+    border-radius: 18px;
+    overflow: hidden;
+    background: radial-gradient(circle at 90% 10%, rgba(239, 68, 68, 0.22), transparent 55%), #0d0f16;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .top-stripe {
+    height: 5px;
+    background: linear-gradient(90deg, #ef4444, #f59e0b);
+  }
+  .inner { padding: 24px 28px 20px 28px; }
+  .title { font-size: 26px; font-weight: 900; color: #fff; margin-bottom: 16px; }
+  .title span { color: #ef4444; font-size: 13px; letter-spacing: 2px; margin-left: 10px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 14px;
+  }
+  .pred-box {
+    background: rgba(24, 27, 36, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-left: 4px solid #ef4444;
+    border-radius: 12px;
+    padding: 16px 18px;
+  }
+  .plat-name { font-size: 13px; font-weight: 700; color: #a1a1aa; }
+  .pred-rp { font-size: 30px; font-weight: 900; color: #fef08a; margin: 6px 0; }
+  .pred-rp span { font-size: 14px; color: #a1a1aa; margin-left: 4px; }
+  .pred-meta { font-size: 12px; color: #d4d4d8; }
+  .footer {
+    margin-top: 16px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #71717a;
+  }
+</style>
+</head>
+<body>
+  <div id="card">
+    <div class="top-stripe"></div>
+    <div class="inner">
+      <div class="title">Apex 猎杀者分数线 <span>APEX PREDATOR CAP</span></div>
+      <div class="grid">{{predator_boxes_html}}</div>
+      <div class="footer">
+        <span>Data: Apex Legends Status</span>
+        <span>查询时间 {{updated_at}}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

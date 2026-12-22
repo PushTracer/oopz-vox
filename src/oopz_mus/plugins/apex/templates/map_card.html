@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<!--
+  Apex 地图轮换卡片模板（热加载：修改保存后直接发 `现在什么图` 立即生效，无需重启容器！）
+  可用占位符：
+    {{font_stack}}       字体栈
+    {{map_panels_html}}  排位/匹配/混合模式地图条 HTML
+    {{updated_at}}       查询时间
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: transparent;
+    font-family: {{font_stack}};
+    color: #f4f4f5;
+  }
+  #card {
+    width: 820px;
+    border-radius: 18px;
+    overflow: hidden;
+    background: #0d0f16;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+  }
+  .top-stripe {
+    height: 5px;
+    background: linear-gradient(90deg, #da292a 0%, #f59e0b 50%, #38bdf8 100%);
+  }
+  .inner {
+    padding: 24px 28px 20px 28px;
+  }
+  .title-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 18px;
+  }
+  .title {
+    font-size: 26px;
+    font-weight: 900;
+    color: #ffffff;
+  }
+  .sub {
+    font-size: 12px;
+    letter-spacing: 2px;
+    color: #da292a;
+    font-weight: 800;
+  }
+  .map-panel {
+    background-size: cover;
+    background-position: center;
+    border-radius: 14px;
+    padding: 18px 22px;
+    margin-bottom: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mode-tag {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    margin-bottom: 4px;
+  }
+  .ev-badge {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    padding: 2px 7px;
+    border-radius: 4px;
+    margin-left: 6px;
+    font-size: 11px;
+  }
+  .map-cn {
+    font-size: 28px;
+    font-weight: 900;
+    color: #ffffff;
+  }
+  .map-en {
+    font-size: 13px;
+    color: #a1a1aa;
+    margin-top: 2px;
+  }
+  .map-right {
+    text-align: right;
+  }
+  .rem-label {
+    font-size: 11px;
+    color: #a1a1aa;
+  }
+  .rem-time {
+    font-size: 24px;
+    font-weight: 900;
+    color: #fef08a;
+    margin: 2px 0 6px 0;
+  }
+  .next-map {
+    font-size: 13px;
+    color: #d4d4d8;
+  }
+  .footer {
+    margin-top: 6px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #71717a;
+  }
+</style>
+</head>
+<body>
+  <div id="card">
+    <div class="top-stripe"></div>
+    <div class="inner">
+      <div class="title-row">
+        <div class="title">Apex 实时地图轮换</div>
+        <div class="sub">LIVE MAP ROTATION</div>
+      </div>
+      {{map_panels_html}}
+      <div class="footer">
+        <span>Data: Apex Legends Status</span>
+        <span>查询时间 {{updated_at}}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

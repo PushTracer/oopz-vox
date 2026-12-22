@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{player_name}} · Deadlock 死锁战绩</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --ink: #100f0e;
+    --paper: #f5e8d0;
+    --muted: #c0b29c;
+    --brass: #ddb578;
+    --edge: #594632;
+    --soul: #7ce3c1;
+    --loss: #fa8b98;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--ink);
+    color: var(--paper);
+    font: 15px/1.45 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  h1, h2, h3, p, dl, dd { margin: 0; }
+  #card {
+    width: 1040px;
+    padding: 30px 36px 22px;
+    border: 4px double #94744d;
+    border-top-color: #d3a974;
+    background:
+      radial-gradient(ellipse at 9% 0%, #483423 0, transparent 55%),
+      radial-gradient(ellipse at 100% 35%, #1c3430 0, transparent 59%),
+      repeating-linear-gradient(135deg, #faf0dc06 0 1px, transparent 1px 8px),
+      #100f0e;
+  }
+  .masthead {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding-bottom: 12px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--edge);
+    color: var(--brass);
+  }
+  .wordmark { font: 700 20px Georgia, serif; letter-spacing: .18em; }
+  .masthead span { border-left: 1px solid var(--edge); padding-left: 14px; color: var(--muted); }
+  .profile {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 290px;
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+  .identity, .rank {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 18px;
+    padding: 15px 18px;
+    border: 1px solid var(--edge);
+    background: linear-gradient(125deg, #2c231bee, #141719f5);
+  }
+  .rank { border-inline-start: 3px solid {{rank_color}}; }
+  .profile-text, .rank-text { min-width: 0; }
+  .profile-text h1 { font-size: 34px; line-height: 1.15; overflow-wrap: anywhere; }
+  .identity-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 13px; margin-top: 7px; }
+  .account, .rank-label { color: var(--muted); font-size: 13px; }
+  .alias { padding: 1px 8px; border: 1px solid var(--edge); color: var(--brass); overflow-wrap: anywhere; }
+  .rank-title { margin-top: 2px; color: var(--brass); font-size: 26px; font-weight: 700; overflow-wrap: anywhere; }
+  .emblem {
+    display: inline-grid;
+    grid-template: 100% / 100%;
+    place-items: center;
+    flex: none;
+    width: 35px;
+    height: 35px;
+    overflow: hidden;
+    border: 1px solid var(--edge);
+    background: radial-gradient(circle at 45% 28%, #375047, #1a1c18 74%);
+    color: var(--brass);
+    font-weight: 700;
+  }
+  .emblem img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+  .emblem img + .emblem-fallback { display: none; }
+  .avatar { width: 80px; height: 80px; font-size: 32px; }
+  .avatar img { object-fit: cover; }
+  .rank-emblem {
+    width: 78px;
+    height: 78px;
+    border-radius: 50%;
+    border-color: {{rank_color}};
+    background: radial-gradient(circle, #3b2e20, #191915);
+    font-size: 28px;
+  }
+  .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+  .metrics > div { background: #171815; border: 1px solid var(--edge); border-top: 2px solid #b68655; padding: 10px 14px; }
+  .metrics dt { color: var(--muted); font-size: 13px; }
+  .metrics dd { font-size: 25px; font-weight: 700; }
+  .metrics div:first-child dd { color: var(--soul); }
+  .section { margin-top: 20px; }
+  .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 9px; }
+  .section-head h2 { font-size: 16px; color: var(--brass); letter-spacing: .08em; }
+  .record { color: var(--muted); }
+  .roster { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .hero { padding: 12px; border: 1px solid var(--edge); background: linear-gradient(150deg, #242821, #151715); }
+  .hero-head { display: flex; align-items: center; gap: 10px; }
+  .hero-head .emblem { width: 57px; height: 57px; font-size: 22px; }
+  .hero-head .emblem img { object-fit: cover; object-position: center 20%; }
+  .hero-name { min-width: 0; }
+  .hero-name h3 { font-size: 16px; overflow-wrap: anywhere; }
+  .hero-name span { color: var(--muted); font-size: 13px; }
+  .hero-win { display: flex; justify-content: space-between; margin-top: 8px; }
+  .hero-win span, .hero-numbers dt { color: var(--muted); font-size: 12px; }
+  .hero-win strong { color: var(--soul); }
+  .meter { display: block; height: 5px; margin-top: 4px; overflow: hidden; background: #3b4035; }
+  .meter > span { display: block; height: 100%; background: linear-gradient(90deg, #348a77, var(--soul)); }
+  .hero-numbers { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 7px; }
+  .hero-numbers dd { font-size: 13px; font-weight: 700; }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; background: #161715; }
+  .results { border: 1px solid var(--edge); }
+  .col-outcome { width: 72px; }
+  .col-hero { width: 32%; }
+  th, td { text-align: right; padding: 5px 13px; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; padding-block: 7px; background: #241e18; }
+  td { border-top: 1px solid #3d352a; }
+  tr:nth-child(even) td { background: #ffffff05; }
+  .outcome { font-weight: 700; border-left: 3px solid #807465; }
+  .victory .outcome { color: var(--soul); border-left-color: var(--soul); }
+  .defeat .outcome { color: var(--loss); border-left-color: var(--loss); }
+  .match-hero { display: flex; align-items: center; gap: 9px; }
+  .match-hero span:last-child { overflow-wrap: anywhere; }
+  td.gain { color: var(--soul); }
+  td.drop { color: var(--loss); }
+  .empty { grid-column: 1 / -1; padding: 12px; color: var(--muted); }
+  footer { display: flex; justify-content: space-between; margin-top: 16px; color: var(--muted); font-size: 11px; }
+</style>
+</head>
+<body>
+<main id="card">
+  <header class="masthead"><strong class="wordmark">DEADLOCK</strong><span>死锁战绩</span></header>
+  <section class="profile" aria-label="玩家与段位">
+    <div class="identity">
+      {{avatar_html}}
+      <div class="profile-text">
+        <h1>{{player_name}}</h1>
+        <div class="identity-line"><span class="account">AccountID {{account_id}}</span>{{alias_html}}</div>
+      </div>
+    </div>
+    <div class="rank">
+      {{rank_emblem_html}}
+      <div class="rank-text"><div class="rank-label">排位段位</div><div class="rank-title">{{rank_name}}</div></div>
+    </div>
+  </section>
+  <dl class="metrics" aria-label="综合战绩">
+    <div><dt>总胜率</dt><dd>{{win_rate}}</dd></div>
+    <div><dt>总场次</dt><dd>{{total_matches}}</dd></div>
+    <div><dt>综合 KDA</dt><dd>{{kda_ratio}}</dd></div>
+    <div><dt>分均魂数</dt><dd>{{souls_per_min}}</dd></div>
+    <div><dt>分均伤害</dt><dd>{{damage_per_min}}</dd></div>
+  </dl>
+  <section class="section">
+    <div class="section-head"><h2>常用英雄</h2></div>
+    <div class="roster">{{hero_tiles_html}}</div>
+  </section>
+  <section class="section">
+    <div class="section-head"><h2>最近战绩</h2><strong class="record">{{recent_record}}</strong></div>
+    <table class="results" aria-label="最近战绩">
+      <colgroup><col class="col-outcome"><col class="col-hero"><col span="4"></colgroup>
+      <thead><tr><th scope="col">结果</th><th scope="col">英雄</th><th scope="col">K / D / A</th><th scope="col">魂数</th><th scope="col">时长</th><th scope="col">段位变动</th></tr></thead>
+      <tbody>{{match_rows_html}}</tbody>
+    </table>
+  </section>
+  <footer><span>数据来源 Deadlock API</span><span>更新时间 {{updated_at}}</span></footer>
+</main>
+</body>
+</html>

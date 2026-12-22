@@ -1,0 +1,1537 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Oopz Music & AI Voice Agora Bridge</title>
+</head>
+<body>
+<script>
+/**
+ * Dual-Bus Agora Web SDK bridge for Oopz Music & AI Voice Bot.
+ *
+ * Architecture:
+ *   [Music <audio>] -> [Leveling Compressor] -> [musicBusGain (user vol * duck)] -> [musicLimiter] --+
+ *                                                                                                     |--> [masterDest (stereo)] -> [Agora CustomAudioTrack]
+ *   [AI TTS <audio>] -------------------------> [speechBusGain (independent)]  -> [speechLimiter] --+
+ *
+ * Benefits:
+ * 1. Music and AI TTS are strictly isolated on separate audio buses: AI speaking smoothly ducks
+ *    music without stopping or interrupting playback; /ai stop only stops TTS, /stop only stops music.
+ * 2. Streaming HTML5 <audio> plays multi-hour playlists with minimal RAM and instant seeking.
+ * 3. High-quality stereo encoding (48kHz / Stereo / 192kbps) + loudness leveling & anti-clipping limiter.
+ * 4. Per-speaker 16kHz Int16 PCM remote audio capture for local SenseVoice ASR.
+ */
+
+/* -------------------- WebSocket capture for Oopz data_stream bridge -------------------- */
+
+const _wsInstances = [];
+const _OrigWS = window.WebSocket;
+
+window.WebSocket = function(url, protocols) {
+  const ws = protocols ? new _OrigWS(url, protocols) : new _OrigWS(url);
+  _wsInstances.push(ws);
+  ws.addEventListener("open", () => console.log("[WS open]", url));
+  ws.addEventListener("close", (ev) => {
+    const idx = _wsInstances.indexOf(ws);
+    if (idx !== -1) _wsInstances.splice(idx, 1);
+    console.log("[WS close]", url, ev.code, ev.reason);
+  });
+  ws.addEventListener("error", () => console.log("[WS error]", url));
+  return ws;
+};
+
+window.WebSocket.prototype = _OrigWS.prototype;
+window.WebSocket.CONNECTING = _OrigWS.CONNECTING;
+window.WebSocket.OPEN = _OrigWS.OPEN;
+window.WebSocket.CLOSING = _OrigWS.CLOSING;
+window.WebSocket.CLOSED = _OrigWS.CLOSED;
+
+function getAgoraSignalWs() {
+  for (let i = _wsInstances.length - 1; i >= 0; i--) {
+    const w = _wsInstances[i];
+    if (
+      w.readyState === WebSocket.OPEN &&
+      typeof w.url === "string" &&
+      w.url.includes("edge.sd-rtn.com")
+    ) {
+      return w;
+    }
+  }
+  for (let i = _wsInstances.length - 1; i >= 0; i--) {
+    const w = _wsInstances[i];
+    if (w.readyState === WebSocket.OPEN) {
+      return w;
+    }
+  }
+  return null;
+}
+
+async function waitForAgoraSignalWs(timeoutMs = 3000) {
+  const start = performance.now();
+  while (performance.now() - start < timeoutMs) {
+    const ws = getAgoraSignalWs();
+    if (ws) return ws;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+}
+
+window.agoraWsUrls = () => _wsInstances.map((w) => ({
+  url: w.url,
+  readyState: w.readyState,
+}));
+
+/* -------------------- Agora SDK loader -------------------- */
+
+async function loadAgoraSdk() {
+  if (typeof AgoraRTC !== "undefined") return;
+  const sdkUrl =
+    window.AGORA_SDK_URL ||
+    "https://download.agora.io/sdk/release/AgoraRTC_N.js";
+
+  await new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = sdkUrl;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error(`failed to load Agora SDK: ${sdkUrl}`));
+    document.head.appendChild(script);
+  });
+}
+
+/* -------------------- Audio contexts & persistent dual-bus mixer -------------------- */
+
+let playbackAudioCtx = null;
+
+function getPlaybackAudioContext() {
+  if (!playbackAudioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) throw new Error("AudioContext is not supported");
+    try {
+      playbackAudioCtx = new Ctx({ sampleRate: 48000 });
+    } catch (_) {
+      playbackAudioCtx = new Ctx();
+    }
+  }
+  if (playbackAudioCtx.state === "suspended") {
+    playbackAudioCtx.resume().catch(() => {});
+  }
+  return playbackAudioCtx;
+}
+
+async function ensurePlaybackAudioContextRunning() {
+  const ctx = getPlaybackAudioContext();
+  if (ctx.state === "suspended") {
+    try {
+      await ctx.resume();
+    } catch (e) {
+      console.warn("[AudioContext resume failed]", e);
+    }
+  }
+  return ctx;
+}
+
+function base64ToBlobUrl(base64Data, mimeType) {
+  const binary = atob(base64Data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType || "audio/mp4" });
+  return URL.createObjectURL(blob);
+}
+
+function volumeToGain(vol) {
+  const clamped = Math.max(0, Math.min(100, Number(vol) || 0));
+  if (clamped <= 0) return 0;
+  // Perceptual audio taper: 50% feels like half loudness, 30% is soft gaming BGM
+  return Math.pow(clamped / 100, 1.6);
+}
+
+/* -------------------- Global runtime state -------------------- */
+
+let client = null;
+let _state = "idle";
+let _playGen = 0;
+let _speechGen = 0;
+
+let currentAgoraUid = null;
+let currentOopzUid = null;
+let currentMicMuted = false;
+let currentSpeakerMuted = false;
+
+let desiredVolume = 65;
+let musicDuckMultiplier = 1.0;
+let desiredSpeechVolume = 85;
+
+// Dual-bus mixer state
+let mixer = null; // { destNode, musicBusGain, musicLimiter, speechBusGain, speechLimiter, track, published }
+let mixerPublishLock = Promise.resolve();
+
+// Isolated playback handles
+let activePlayback = null; // { gen, audioEl, sourceNode, compressorNode, blobUrl }
+let activeSpeech = null;   // { gen, audioEl, sourceNode, blobUrl, duckMusic, streamId }
+let activePcmStream = null; // { gen, streamId, sampleRate, nextStartTime, sources, endedInput, duckMusic }
+let speechQueue = [];      // [{ srcUrl, preloadedEl, blobUrl, volume, duckMusic, duckRatio, streamId }]
+let activeSpeechStreamId = null;
+let speechIdleUnpublishTimer = null;
+
+// Remote audio capture state (for local ASR)
+let listenEnabled = true;
+let captureAudioCtx = null;
+const remoteCaptures = new Map();
+const TARGET_ASR_RATE = 16000;
+const CHUNK_SAMPLES = 1600; // 100ms at 16kHz
+
+window.agoraReady = () => typeof AgoraRTC !== "undefined";
+window.agoraState = () => _state;
+
+function setState(nextState) {
+  _state = nextState;
+}
+
+function shortId() {
+  return Math.random().toString(16).slice(2, 8).padEnd(6, "0");
+}
+
+function isCurrentPlayback(playback) {
+  return !!playback && !!activePlayback && playback.gen === activePlayback.gen;
+}
+
+function isCurrentSpeech(speech) {
+  return !!speech && !!activeSpeech && speech.gen === activeSpeech.gen;
+}
+
+function notifyPythonPlayback(payload) {
+  try {
+    if (typeof window.__oopzMusPlaybackEvent === "function") {
+      window.__oopzMusPlaybackEvent(payload);
+    }
+  } catch (e) {
+    console.warn("[playback callback error]", e);
+  }
+}
+
+function notifyPythonSpeech(payload) {
+  try {
+    if (typeof window.__oopzMusSpeechEvent === "function") {
+      window.__oopzMusSpeechEvent(payload);
+    }
+  } catch (e) {
+    console.warn("[speech callback error]", e);
+  }
+}
+
+function notifyPythonRemoteUser(eventType, uid) {
+  try {
+    if (typeof window.__oopzMusRemoteUserEvent === "function") {
+      window.__oopzMusRemoteUserEvent(String(eventType), String(uid));
+    }
+  } catch (e) {
+    console.warn("[remote user callback error]", e);
+  }
+}
+
+function disconnectMixerDestination(m) {
+  if (!m || !m.destNode) return;
+  try { m.musicOutput.disconnect(m.destNode); } catch (_) {}
+  try { m.speechOutput.disconnect(m.destNode); } catch (_) {}
+  try { m.destNode.disconnect(); } catch (_) {}
+  m.destNode = null;
+}
+
+function ensureLiveMixerDestination(m) {
+  const existing = m.destNode && m.destNode.stream ? m.destNode.stream.getAudioTracks()[0] : null;
+  if (existing && existing.readyState === "live") {
+    return existing;
+  }
+  disconnectMixerDestination(m);
+
+  const ctx = getPlaybackAudioContext();
+  const destNode = ctx.createMediaStreamDestination();
+  destNode.channelCount = 2;
+  m.musicOutput.connect(destNode);
+  m.speechOutput.connect(destNode);
+  m.destNode = destNode;
+
+  const track = destNode.stream ? destNode.stream.getAudioTracks()[0] : null;
+  if (!track || track.readyState !== "live") {
+    throw new Error("MediaStreamDestination produced no live audio track");
+  }
+  return track;
+}
+
+function ensureMixerGraph() {
+  if (!mixer) {
+    const ctx = getPlaybackAudioContext();
+    const loudnessNormalize = window.AGORA_LOUDNESS_NORMALIZE !== false;
+
+    const musicBusGain = ctx.createGain();
+    musicBusGain.gain.value = volumeToGain(desiredVolume) * musicDuckMultiplier;
+
+    const speechBusGain = ctx.createGain();
+    speechBusGain.gain.value = volumeToGain(desiredSpeechVolume);
+
+    let musicLimiter = null;
+    let speechLimiter = null;
+
+    if (loudnessNormalize && typeof ctx.createDynamicsCompressor === "function") {
+      musicLimiter = ctx.createDynamicsCompressor();
+      musicLimiter.threshold.value = -3;
+      musicLimiter.knee.value = 0;
+      musicLimiter.ratio.value = 20;
+      musicLimiter.attack.value = 0.002;
+      musicLimiter.release.value = 0.08;
+
+      speechLimiter = ctx.createDynamicsCompressor();
+      speechLimiter.threshold.value = -2;
+      speechLimiter.knee.value = 6;
+      speechLimiter.ratio.value = 12;
+      speechLimiter.attack.value = 0.003;
+      speechLimiter.release.value = 0.1;
+
+      musicBusGain.connect(musicLimiter);
+      speechBusGain.connect(speechLimiter);
+    }
+
+    mixer = {
+      destNode: null,
+      musicBusGain,
+      musicLimiter,
+      speechBusGain,
+      speechLimiter,
+      musicOutput: musicLimiter || musicBusGain,
+      speechOutput: speechLimiter || speechBusGain,
+      track: null,
+      published: false,
+    };
+  }
+
+  ensureLiveMixerDestination(mixer);
+  return mixer;
+}
+
+function updateMusicBusGain(rampSeconds = 0.03) {
+  if (!mixer || !mixer.musicBusGain) return;
+  const target = volumeToGain(desiredVolume) * musicDuckMultiplier;
+  try {
+    const ctx = getPlaybackAudioContext();
+    mixer.musicBusGain.gain.setTargetAtTime(target, ctx.currentTime, rampSeconds);
+  } catch (_) {
+    mixer.musicBusGain.gain.value = target;
+  }
+}
+
+function updateSpeechBusGain(vol, rampSeconds = 0.02) {
+  desiredSpeechVolume = Math.max(0, Math.min(100, Number(vol)));
+  if (!mixer || !mixer.speechBusGain) return;
+  const target = volumeToGain(desiredSpeechVolume);
+  try {
+    const ctx = getPlaybackAudioContext();
+    mixer.speechBusGain.gain.setTargetAtTime(target, ctx.currentTime, rampSeconds);
+  } catch (_) {
+    mixer.speechBusGain.gain.value = target;
+  }
+}
+
+function cancelSpeechIdleUnpublishTimer() {
+  if (speechIdleUnpublishTimer !== null) {
+    clearTimeout(speechIdleUnpublishTimer);
+    speechIdleUnpublishTimer = null;
+  }
+}
+
+function scheduleSpeechIdleUnpublish() {
+  cancelSpeechIdleUnpublishTimer();
+  const graceMs = typeof window.AGORA_SPEECH_IDLE_UNPUBLISH_MS === "number"
+    ? window.AGORA_SPEECH_IDLE_UNPUBLISH_MS
+    : 60000;
+  if (graceMs <= 0) {
+    void maybeUnpublishMixerIfIdle();
+    return;
+  }
+  speechIdleUnpublishTimer = setTimeout(() => {
+    speechIdleUnpublishTimer = null;
+    if (!activePlayback && !activeSpeech && speechQueue.length === 0) {
+      void maybeUnpublishMixerIfIdle();
+    }
+  }, graceMs);
+}
+
+function ensureMixerPublished() {
+  cancelSpeechIdleUnpublishTimer();
+  const run = mixerPublishLock.catch(() => {}).then(async () => {
+    if (!client) throw new Error("not joined");
+    await ensurePlaybackAudioContextRunning();
+    const m = ensureMixerGraph();
+
+    if (m.published && m.track) {
+      const pubTrack = typeof m.track.getMediaStreamTrack === "function"
+        ? m.track.getMediaStreamTrack()
+        : null;
+      const destTrack = m.destNode && m.destNode.stream ? m.destNode.stream.getAudioTracks()[0] : null;
+      const inLocalTracks = !Array.isArray(client.localTracks) || client.localTracks.includes(m.track);
+      if (inLocalTracks && (!pubTrack || pubTrack.readyState === "live") && destTrack && destTrack.readyState === "live") {
+        return { mixer: m, justPublished: false };
+      }
+      try { await client.unpublish([m.track]); } catch (_) {}
+      try { m.track.close(); } catch (_) {}
+      m.track = null;
+      m.published = false;
+      m.publishedAt = 0;
+      disconnectMixerDestination(m);
+    }
+
+    const mediaStreamTrack = ensureLiveMixerDestination(m);
+    const encoderConfig = window.AGORA_AUDIO_ENCODER_CONFIG || "high_quality_stereo";
+    const createdTrack = await Promise.resolve(
+      AgoraRTC.createCustomAudioTrack({
+        mediaStreamTrack,
+        encoderConfig,
+      })
+    );
+    try {
+      await client.publish([createdTrack]);
+    } catch (pubErr) {
+      try { createdTrack.close(); } catch (_) {}
+      disconnectMixerDestination(m);
+      throw pubErr;
+    }
+    m.track = createdTrack;
+    m.published = true;
+    m.publishedAt = performance.now();
+    const vsRes = await sendCurrentVoiceState(2);
+    m.lastVoiceStateOk = !!(vsRes && vsRes.ok);
+    m.lastVoiceStateErr = vsRes && !vsRes.ok ? String(vsRes.error || "") : "";
+    return { mixer: m, justPublished: true };
+  });
+  mixerPublishLock = run.catch(() => {});
+  return run;
+}
+
+async function waitPublishWarmupIfNeeded(justPublished, mixerObj = null) {
+  const warmupMs = typeof window.AGORA_PUBLISH_WARMUP_MS === "number"
+    ? window.AGORA_PUBLISH_WARMUP_MS
+    : 450;
+  if (warmupMs <= 0) return;
+
+  let waitMs = 0;
+  if (justPublished) {
+    waitMs = warmupMs;
+  } else if (mixerObj && typeof mixerObj.publishedAt === "number" && mixerObj.publishedAt > 0) {
+    const elapsed = performance.now() - mixerObj.publishedAt;
+    if (elapsed >= 0 && elapsed < warmupMs) {
+      waitMs = Math.ceil(warmupMs - elapsed);
+    }
+  }
+  if (waitMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+}
+
+function maybeUnpublishMixerIfIdle() {
+  cancelSpeechIdleUnpublishTimer();
+  const run = mixerPublishLock.catch(() => {}).then(async () => {
+    if (!mixer || !mixer.published) return;
+    if (activePlayback || activeSpeech || activePcmStream || speechQueue.length > 0) return;
+
+    if (client && mixer.track) {
+      try { await client.unpublish([mixer.track]); } catch (_) {}
+    }
+    if (mixer.track) {
+      try { mixer.track.close(); } catch (_) {}
+      mixer.track = null;
+    }
+    mixer.published = false;
+    mixer.publishedAt = 0;
+    disconnectMixerDestination(mixer);
+  });
+  mixerPublishLock = run.catch(() => {});
+  return run;
+}
+
+async function destroyMixerGraph() {
+  if (!mixer) return;
+  const m = mixer;
+  mixer = null;
+  if (client && m.track && m.published) {
+    try { await client.unpublish([m.track]); } catch (_) {}
+  }
+  if (m.track) {
+    try { m.track.close(); } catch (_) {}
+  }
+  disconnectMixerDestination(m);
+  try { m.musicBusGain.disconnect(); } catch (_) {}
+  try { m.speechBusGain.disconnect(); } catch (_) {}
+  try { if (m.musicLimiter) m.musicLimiter.disconnect(); } catch (_) {}
+  try { if (m.speechLimiter) m.speechLimiter.disconnect(); } catch (_) {}
+}
+
+/* -------------------- Remote audio capture (16kHz mono Int16 PCM) -------------------- */
+
+function getCaptureAudioContext() {
+  if (!captureAudioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    captureAudioCtx = new Ctx();
+  }
+  if (captureAudioCtx.state === "suspended") {
+    captureAudioCtx.resume().catch(() => {});
+  }
+  return captureAudioCtx;
+}
+
+function uint8ToBase64(bytes) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function downsampleToInt16(floatSamples, inRate, outRate) {
+  if (inRate === outRate) {
+    const out = new Int16Array(floatSamples.length);
+    for (let i = 0; i < floatSamples.length; i++) {
+      const s = Math.max(-1, Math.min(1, floatSamples[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = inRate / outRate;
+  const outLength = Math.max(1, Math.floor(floatSamples.length / ratio));
+  const out = new Int16Array(outLength);
+
+  if (ratio > 1) {
+    // Symmetric triangular (Bartlett) anti-aliasing low-pass FIR filter before decimation
+    const radius = ratio;
+    for (let i = 0; i < outLength; i++) {
+      const center = (i + 0.5) * ratio;
+      const start = Math.max(0, Math.floor(center - radius));
+      const end = Math.min(floatSamples.length - 1, Math.ceil(center + radius));
+      let acc = 0;
+      let weightSum = 0;
+      for (let j = start; j <= end; j++) {
+        const dist = Math.abs(j + 0.5 - center);
+        if (dist < radius) {
+          const w = 1 - dist / radius;
+          acc += floatSamples[j] * w;
+          weightSum += w;
+        }
+      }
+      const sample = weightSum > 0 ? acc / weightSum : 0;
+      const clamped = Math.max(-1, Math.min(1, sample));
+      out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    }
+    return out;
+  }
+
+  for (let i = 0; i < outLength; i++) {
+    const srcIdx = i * ratio;
+    const idx0 = Math.floor(srcIdx);
+    const idx1 = Math.min(idx0 + 1, floatSamples.length - 1);
+    const frac = srcIdx - idx0;
+    const sample = floatSamples[idx0] * (1 - frac) + floatSamples[idx1] * frac;
+    const clamped = Math.max(-1, Math.min(1, sample));
+    out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+  }
+  return out;
+}
+
+function cleanupRemoteCapture(uid) {
+  const key = String(uid);
+  const cap = remoteCaptures.get(key);
+  if (!cap) return;
+  remoteCaptures.delete(key);
+  try { cap.processor.onaudioprocess = null; } catch (_) {}
+  try { cap.source.disconnect(); } catch (_) {}
+  try { cap.processor.disconnect(); } catch (_) {}
+  try { cap.silentGain.disconnect(); } catch (_) {}
+  notifyPythonRemoteUser("audio_stop", key);
+}
+
+function cleanupAllRemoteCaptures() {
+  for (const key of Array.from(remoteCaptures.keys())) {
+    cleanupRemoteCapture(key);
+  }
+}
+
+async function subscribeAndCaptureRemoteAudio(user) {
+  if (!client || !user) return;
+  const key = String(user.uid);
+  if (currentAgoraUid !== null && Number(user.uid) === Number(currentAgoraUid)) {
+    return;
+  }
+
+  try {
+    await client.subscribe(user, "audio");
+    const audioTrack = user.audioTrack;
+    if (!audioTrack) return;
+
+    cleanupRemoteCapture(key);
+
+    const mediaTrack = audioTrack.getMediaStreamTrack();
+    if (!mediaTrack) return;
+
+    const ctx = getCaptureAudioContext();
+    if (ctx.state === "suspended") {
+      try { await ctx.resume(); } catch (_) {}
+    }
+    const stream = new MediaStream([mediaTrack]);
+    const source = ctx.createMediaStreamSource(stream);
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0.0;
+
+    let pending = new Int16Array(0);
+
+    processor.onaudioprocess = (ev) => {
+      if (!listenEnabled) return;
+      if (typeof window.__oopzMusAudioChunk !== "function") return;
+
+      const input = ev.inputBuffer.getChannelData(0);
+      const resampled = downsampleToInt16(input, ctx.sampleRate, TARGET_ASR_RATE);
+
+      const merged = new Int16Array(pending.length + resampled.length);
+      merged.set(pending, 0);
+      merged.set(resampled, pending.length);
+
+      let offset = 0;
+      while (offset + CHUNK_SAMPLES <= merged.length) {
+        const slice = merged.subarray(offset, offset + CHUNK_SAMPLES);
+        const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
+        const b64 = uint8ToBase64(bytes);
+        window.__oopzMusAudioChunk(key, b64, TARGET_ASR_RATE);
+        offset += CHUNK_SAMPLES;
+      }
+      pending = merged.slice(offset);
+    };
+
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(ctx.destination);
+
+    remoteCaptures.set(key, { source, processor, silentGain });
+    notifyPythonRemoteUser("audio_start", key);
+    console.log("[remote audio capture started]", key, "ctxRate=", ctx.sampleRate);
+  } catch (e) {
+    console.warn("[remote audio subscribe failed]", key, e);
+  }
+}
+
+window.agoraSetListenEnabled = (enabled) => {
+  listenEnabled = !!enabled;
+  return { ok: true, listenEnabled };
+};
+
+/* -------------------- Voice state bridge -------------------- */
+
+function buildVoiceStatePayload(oopzUid, agoraUid, micMuted, speakerMuted) {
+  return {
+    m: micMuted ? 1 : 0,
+    uid: String(oopzUid),
+    cid: Number(agoraUid),
+    hm: speakerMuted ? 1 : 0,
+  };
+}
+
+async function sendVoiceStateRaw(oopzUid, agoraUid, micMuted, speakerMuted, repeat = 2) {
+  const ws = await waitForAgoraSignalWs(3000);
+  if (!ws) return { ok: false, error: "no open agora ws" };
+  if (!oopzUid) return { ok: false, error: "oopzUid is required" };
+  if (agoraUid === null || agoraUid === undefined || Number.isNaN(Number(agoraUid))) {
+    return { ok: false, error: "valid agoraUid is required" };
+  }
+
+  try {
+    const statePayload = buildVoiceStatePayload(oopzUid, agoraUid, micMuted, speakerMuted);
+    const payload = btoa(JSON.stringify(statePayload));
+    const sendTs = Math.floor(performance.now());
+
+    for (let i = 0; i < repeat; i++) {
+      ws.send(JSON.stringify({
+        _id: shortId(),
+        _type: "data_stream",
+        _message: {
+          payload,
+          syncWithAudio: false,
+          sendTs: sendTs + i * 2,
+        },
+      }));
+    }
+
+    return { ok: true, ws: ws.url, payload: statePayload };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+}
+
+async function sendCurrentVoiceState(repeat = 2) {
+  if (!currentOopzUid || currentAgoraUid === null || currentAgoraUid === undefined) {
+    return { ok: false, error: "voice identity is not ready", currentOopzUid, currentAgoraUid };
+  }
+  return await sendVoiceStateRaw(currentOopzUid, currentAgoraUid, currentMicMuted, currentSpeakerMuted, repeat);
+}
+
+window.agoraSetVoiceIdentity = async (oopzUid, agoraUid = currentAgoraUid) => {
+  currentOopzUid = oopzUid || currentOopzUid;
+  if (agoraUid !== undefined && agoraUid !== null) {
+    currentAgoraUid = Number(agoraUid);
+  }
+  return await sendCurrentVoiceState(2);
+};
+
+window.agoraSetVoiceState = async (micMuted, speakerMuted = currentSpeakerMuted) => {
+  currentMicMuted = !!micMuted;
+  currentSpeakerMuted = !!speakerMuted;
+  return await sendCurrentVoiceState(2);
+};
+
+window.agoraSendIdentity = window.agoraSetVoiceIdentity;
+
+/* -------------------- Audio element helper -------------------- */
+
+function waitForAudioReady(audioEl, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    if (audioEl.readyState >= 1) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("audio metadata load timeout"));
+    }, timeoutMs);
+
+    const onReady = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const code = audioEl.error ? audioEl.error.code : "unknown";
+      reject(new Error(`audio element load error (code=${code})`));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      audioEl.removeEventListener("loadedmetadata", onReady);
+      audioEl.removeEventListener("canplay", onReady);
+      audioEl.removeEventListener("error", onError);
+    };
+
+    audioEl.addEventListener("loadedmetadata", onReady);
+    audioEl.addEventListener("canplay", onReady);
+    audioEl.addEventListener("error", onError);
+  });
+}
+
+function disposeAudioElementHandle(handle) {
+  if (!handle) return;
+  const { audioEl, sourceNode, compressorNode, blobUrl } = handle;
+  if (audioEl) {
+    try {
+      audioEl.onended = null;
+      audioEl.onerror = null;
+      audioEl.onplaying = null;
+      audioEl.onpause = null;
+      audioEl.pause();
+      audioEl.removeAttribute("src");
+      audioEl.load();
+    } catch (_) {}
+  }
+  try { if (sourceNode) sourceNode.disconnect(); } catch (_) {}
+  try { if (compressorNode) compressorNode.disconnect(); } catch (_) {}
+  if (blobUrl) {
+    try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+  }
+}
+
+/* -------------------- Music bus lifecycle (isolated from AI TTS) -------------------- */
+
+async function stopCurrentPlayback({ bumpGen = true, nextState = "joined" } = {}) {
+  const playback = activePlayback;
+  if (bumpGen) _playGen += 1;
+  activePlayback = null;
+  if (playback) {
+    disposeAudioElementHandle(playback);
+  }
+  setState(nextState);
+  await maybeUnpublishMixerIfIdle();
+}
+
+async function finalizeStoppedPlayback(playback) {
+  if (!isCurrentPlayback(playback)) return;
+  activePlayback = null;
+  disposeAudioElementHandle(playback);
+  if (playback.gen === _playGen) {
+    setState("joined");
+  }
+  await maybeUnpublishMixerIfIdle();
+}
+
+async function startStreamingPlayback(srcUrl, gen, { blobUrl = null } = {}) {
+  let playback = null;
+  try {
+    await loadAgoraSdk();
+    if (!client) {
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      return { ok: false, error: "not joined" };
+    }
+
+    // Stop previous music track without touching active AI speech!
+    const prev = activePlayback;
+    activePlayback = null;
+    if (prev) disposeAudioElementHandle(prev);
+
+    if (gen !== _playGen) {
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      return { ok: false, error: "superseded" };
+    }
+
+    const m = ensureMixerGraph();
+    const ctx = getPlaybackAudioContext();
+
+    const audioEl = new Audio();
+    audioEl.crossOrigin = "anonymous";
+    audioEl.preload = "auto";
+    audioEl.src = srcUrl;
+
+    const sourceNode = ctx.createMediaElementSource(audioEl);
+    const loudnessNormalize = window.AGORA_LOUDNESS_NORMALIZE !== false;
+    let compressorNode = null;
+
+    if (loudnessNormalize && typeof ctx.createDynamicsCompressor === "function") {
+      compressorNode = ctx.createDynamicsCompressor();
+      compressorNode.threshold.value = -18;
+      compressorNode.knee.value = 12;
+      compressorNode.ratio.value = 4;
+      compressorNode.attack.value = 0.005;
+      compressorNode.release.value = 0.2;
+
+      sourceNode.connect(compressorNode);
+      compressorNode.connect(m.musicBusGain);
+    } else {
+      sourceNode.connect(m.musicBusGain);
+    }
+
+    updateMusicBusGain(0.02);
+
+    playback = { gen, audioEl, sourceNode, compressorNode, blobUrl };
+
+    await waitForAudioReady(audioEl, 20000);
+    if (gen !== _playGen) {
+      disposeAudioElementHandle(playback);
+      return { ok: false, error: "superseded" };
+    }
+
+    activePlayback = playback;
+
+    audioEl.onended = () => {
+      if (!isCurrentPlayback(playback) || gen !== _playGen) return;
+      setState("finished");
+      notifyPythonPlayback({ type: "ended", gen });
+      void finalizeStoppedPlayback(playback);
+    };
+    audioEl.onerror = () => {
+      if (!isCurrentPlayback(playback) || gen !== _playGen) return;
+      const code = audioEl.error ? audioEl.error.code : "unknown";
+      setState("joined");
+      notifyPythonPlayback({ type: "error", gen, error: `media error code=${code}` });
+      void finalizeStoppedPlayback(playback);
+    };
+
+    const pubRes = await ensureMixerPublished();
+    await ensurePlaybackAudioContextRunning();
+    await waitPublishWarmupIfNeeded(pubRes && pubRes.justPublished, pubRes && pubRes.mixer);
+    if (!isCurrentPlayback(playback) || gen !== _playGen) {
+      disposeAudioElementHandle(playback);
+      await maybeUnpublishMixerIfIdle();
+      return { ok: false, error: "superseded" };
+    }
+    await audioEl.play();
+
+    if (!isCurrentPlayback(playback) || gen !== _playGen) {
+      disposeAudioElementHandle(playback);
+      await maybeUnpublishMixerIfIdle();
+      return { ok: false, error: "superseded" };
+    }
+
+    setState("playing");
+    const duration = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+    const destTrack = m.destNode && m.destNode.stream ? m.destNode.stream.getAudioTracks()[0] : null;
+    const trackState = destTrack ? destTrack.readyState : "none";
+    notifyPythonPlayback({ type: "playing", gen, duration });
+
+    return {
+      ok: true,
+      gen,
+      duration,
+      encoderConfig: window.AGORA_AUDIO_ENCODER_CONFIG || "high_quality_stereo",
+      agoraUid: currentAgoraUid,
+      audioCtxState: ctx.state,
+      trackState,
+    };
+  } catch (e) {
+    if (playback) {
+      disposeAudioElementHandle(playback);
+      if (activePlayback === playback) activePlayback = null;
+    } else if (blobUrl) {
+      try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+    }
+    await maybeUnpublishMixerIfIdle();
+    if (gen !== _playGen) return { ok: false, error: "superseded" };
+    setState(client ? "joined" : "idle");
+    notifyPythonPlayback({ type: "error", gen, error: e?.message || String(e) });
+    return { ok: false, error: e?.message || String(e) };
+  }
+}
+
+/* -------------------- Speech bus lifecycle (AI TTS, isolated from Music) -------------------- */
+
+function clearSpeechQueue() {
+  const pending = speechQueue;
+  speechQueue = [];
+  activeSpeechStreamId = null;
+  for (const item of pending) {
+    if (item && item.preloadedEl) {
+      try {
+        item.preloadedEl.pause();
+        item.preloadedEl.removeAttribute("src");
+        item.preloadedEl.load();
+      } catch (_) {}
+    }
+    if (item && item.blobUrl) {
+      try { URL.revokeObjectURL(item.blobUrl); } catch (_) {}
+    }
+  }
+}
+
+function stopActivePcmStream() {
+  const stream = activePcmStream;
+  activePcmStream = null;
+  if (!stream) return;
+  for (const src of Array.from(stream.sources)) {
+    try { src.onended = null; } catch (_) {}
+    try { src.stop(); } catch (_) {}
+    try { src.disconnect(); } catch (_) {}
+  }
+  stream.sources.clear();
+}
+
+function finalizePcmStream(stream) {
+  if (!stream || activePcmStream !== stream) return;
+  activePcmStream = null;
+  activeSpeechStreamId = null;
+  musicDuckMultiplier = 1.0;
+  updateMusicBusGain(0.15);
+  notifyPythonSpeech({ type: "ended", gen: stream.gen });
+  scheduleSpeechIdleUnpublish();
+}
+
+async function stopCurrentSpeech({ bumpGen = true } = {}) {
+  clearSpeechQueue();
+  stopActivePcmStream();
+  cancelSpeechIdleUnpublishTimer();
+  const speech = activeSpeech;
+  if (bumpGen) _speechGen += 1;
+  activeSpeech = null;
+  if (speech) {
+    disposeAudioElementHandle(speech);
+  }
+  musicDuckMultiplier = 1.0;
+  updateMusicBusGain(0.15);
+  await maybeUnpublishMixerIfIdle();
+}
+
+async function finalizeStoppedSpeech(speech) {
+  if (!isCurrentSpeech(speech)) return;
+  activeSpeech = null;
+  disposeAudioElementHandle(speech);
+
+  // Seamlessly advance to next queued sentence (Tier-2 streaming TTS) without lifting music ducking.
+  if (speechQueue.length > 0 && speech.gen === _speechGen) {
+    const nextItem = speechQueue.shift();
+    if (nextItem) {
+      void startSpeechPlayback(nextItem.srcUrl, speech.gen, {
+        blobUrl: nextItem.blobUrl || null,
+        volume: nextItem.volume,
+        duckMusic: nextItem.duckMusic,
+        duckRatio: nextItem.duckRatio,
+        streamId: nextItem.streamId || speech.streamId,
+        preloadedEl: nextItem.preloadedEl || null,
+      });
+      return;
+    }
+  }
+
+  activeSpeechStreamId = null;
+  musicDuckMultiplier = 1.0;
+  updateMusicBusGain(0.15);
+  notifyPythonSpeech({ type: "queue_ended", gen: speech.gen });
+  scheduleSpeechIdleUnpublish();
+}
+
+async function startSpeechPlayback(
+  srcUrl,
+  gen,
+  { blobUrl = null, volume = 85, duckMusic = true, duckRatio = 0.25, streamId = null, preloadedEl = null } = {}
+) {
+  let speech = null;
+  try {
+    await loadAgoraSdk();
+    if (!client) {
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      return { ok: false, error: "not joined" };
+    }
+
+    const prev = activeSpeech;
+    activeSpeech = null;
+    if (prev) disposeAudioElementHandle(prev);
+    stopActivePcmStream();
+
+    if (gen !== _speechGen) {
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      return { ok: false, error: "superseded" };
+    }
+
+    const m = ensureMixerGraph();
+    const ctx = getPlaybackAudioContext();
+
+    const audioEl = preloadedEl || new Audio();
+    if (!preloadedEl) {
+      audioEl.crossOrigin = "anonymous";
+      audioEl.preload = "auto";
+      audioEl.src = srcUrl;
+    }
+
+    const sourceNode = ctx.createMediaElementSource(audioEl);
+    sourceNode.connect(m.speechBusGain);
+    updateSpeechBusGain(volume, 0.02);
+
+    speech = { gen, audioEl, sourceNode, blobUrl, duckMusic: !!duckMusic, streamId: streamId || String(gen) };
+    activeSpeechStreamId = speech.streamId;
+
+    await waitForAudioReady(audioEl, 15000);
+    if (gen !== _speechGen) {
+      disposeAudioElementHandle(speech);
+      return { ok: false, error: "superseded" };
+    }
+
+    activeSpeech = speech;
+
+    if (duckMusic) {
+      musicDuckMultiplier = Math.max(0.0, Math.min(1.0, Number(duckRatio)));
+      updateMusicBusGain(0.08);
+    }
+
+    audioEl.onended = () => {
+      if (!isCurrentSpeech(speech) || gen !== _speechGen) return;
+      notifyPythonSpeech({ type: "ended", gen });
+      void finalizeStoppedSpeech(speech);
+    };
+    audioEl.onerror = () => {
+      if (!isCurrentSpeech(speech) || gen !== _speechGen) return;
+      const code = audioEl.error ? audioEl.error.code : "unknown";
+      notifyPythonSpeech({ type: "error", gen, error: `speech media error code=${code}` });
+      void finalizeStoppedSpeech(speech);
+    };
+
+    const pubRes = await ensureMixerPublished();
+    await ensurePlaybackAudioContextRunning();
+    await waitPublishWarmupIfNeeded(pubRes && pubRes.justPublished, pubRes && pubRes.mixer);
+    if (!isCurrentSpeech(speech) || gen !== _speechGen) {
+      disposeAudioElementHandle(speech);
+      if (speechQueue.length === 0) {
+        musicDuckMultiplier = 1.0;
+        updateMusicBusGain(0.15);
+        await maybeUnpublishMixerIfIdle();
+      }
+      return { ok: false, error: "superseded" };
+    }
+    await audioEl.play();
+
+    if (!isCurrentSpeech(speech) || gen !== _speechGen) {
+      disposeAudioElementHandle(speech);
+      if (speechQueue.length === 0) {
+        musicDuckMultiplier = 1.0;
+        updateMusicBusGain(0.15);
+        await maybeUnpublishMixerIfIdle();
+      }
+      return { ok: false, error: "superseded" };
+    }
+
+    const duration = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+    const destTrack = m.destNode && m.destNode.stream ? m.destNode.stream.getAudioTracks()[0] : null;
+    const trackState = destTrack ? destTrack.readyState : "none";
+    notifyPythonSpeech({ type: "started", gen, duration });
+    return {
+      ok: true,
+      gen,
+      duration,
+      audioCtxState: ctx.state,
+      audioCtxTime: Number((ctx.currentTime || 0).toFixed(3)),
+      trackState,
+      connState: client && client.connectionState ? String(client.connectionState) : "unknown",
+      localTracks: client && Array.isArray(client.localTracks) ? client.localTracks.length : -1,
+      voiceStateOk: !!m.lastVoiceStateOk,
+      voiceStateErr: m.lastVoiceStateErr || "",
+      micMuted: currentMicMuted,
+      streamId: speech.streamId,
+    };
+  } catch (e) {
+    if (speech) {
+      disposeAudioElementHandle(speech);
+      if (activeSpeech === speech) activeSpeech = null;
+    } else if (blobUrl) {
+      try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+    }
+    if (speechQueue.length > 0 && gen === _speechGen) {
+      const nextItem = speechQueue.shift();
+      if (nextItem) {
+        void startSpeechPlayback(nextItem.srcUrl, gen, {
+          blobUrl: nextItem.blobUrl || null,
+          volume: nextItem.volume,
+          duckMusic: nextItem.duckMusic,
+          duckRatio: nextItem.duckRatio,
+          streamId: nextItem.streamId || streamId,
+          preloadedEl: nextItem.preloadedEl || null,
+        });
+      }
+    } else {
+      activeSpeechStreamId = null;
+      musicDuckMultiplier = 1.0;
+      updateMusicBusGain(0.15);
+      await maybeUnpublishMixerIfIdle();
+    }
+    notifyPythonSpeech({ type: "error", gen, error: e?.message || String(e) });
+    return { ok: false, error: e?.message || String(e) };
+  }
+}
+
+/* -------------------- Join / Leave -------------------- */
+
+window.agoraJoin = async (appId, token, channelName, uid) => {
+  try {
+    await loadAgoraSdk();
+    if (client) {
+      await window.agoraLeave();
+    }
+
+    client = AgoraRTC.createClient({ mode: "live", codec: "vp8" });
+    await client.setClientRole("host");
+
+    client.on("user-published", async (user, mediaType) => {
+      if (mediaType === "audio") {
+        await subscribeAndCaptureRemoteAudio(user);
+      }
+    });
+    client.on("user-unpublished", (user, mediaType) => {
+      if (mediaType === "audio") {
+        cleanupRemoteCapture(user.uid);
+      }
+    });
+    client.on("user-left", (user) => {
+      cleanupRemoteCapture(user.uid);
+      notifyPythonRemoteUser("user_left", user.uid);
+    });
+
+    const expectedUid = uid === null || uid === undefined ? null : Number(uid);
+    const assignedUid = await client.join(
+      String(appId),
+      String(channelName),
+      token || null,
+      expectedUid
+    );
+
+    currentAgoraUid = Number(assignedUid);
+    setState("joined");
+
+    if (Array.isArray(client.remoteUsers)) {
+      for (const remoteUser of client.remoteUsers) {
+        if (remoteUser.hasAudio) {
+          void subscribeAndCaptureRemoteAudio(remoteUser);
+        }
+      }
+    }
+
+    return { ok: true, uid: currentAgoraUid };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraLeave = async () => {
+  cleanupAllRemoteCaptures();
+  await stopCurrentSpeech({ bumpGen: true });
+  await stopCurrentPlayback({ bumpGen: true, nextState: "joined" });
+  await destroyMixerGraph();
+  if (playbackAudioCtx) {
+    try {
+      if (typeof playbackAudioCtx.close === "function") await playbackAudioCtx.close();
+    } catch (_) {}
+    playbackAudioCtx = null;
+  }
+  if (captureAudioCtx) {
+    try {
+      if (typeof captureAudioCtx.close === "function") await captureAudioCtx.close();
+    } catch (_) {}
+    captureAudioCtx = null;
+  }
+  if (client) {
+    try { await client.leave(); } catch (_) {}
+    client = null;
+  }
+  currentAgoraUid = null;
+  setState("idle");
+};
+
+/* -------------------- Public Music API -------------------- */
+
+window.agoraPlayAudio = async (url) => {
+  const gen = ++_playGen;
+  return await startStreamingPlayback(url, gen);
+};
+
+window.agoraPlayLocal = async (base64Data, mimeType) => {
+  const gen = ++_playGen;
+  try {
+    const blobUrl = base64ToBlobUrl(base64Data, mimeType);
+    return await startStreamingPlayback(blobUrl, gen, { blobUrl });
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraStopAudio = async () => {
+  await stopCurrentPlayback({ bumpGen: true, nextState: "joined" });
+};
+
+window.agoraPause = () => {
+  if (!activePlayback || !activePlayback.audioEl || _state !== "playing") {
+    return { ok: false, error: "not playing" };
+  }
+  try {
+    activePlayback.audioEl.pause();
+    setState("paused");
+    notifyPythonPlayback({ type: "paused", gen: activePlayback.gen });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraResume = async () => {
+  if (!activePlayback || !activePlayback.audioEl || _state !== "paused") {
+    return { ok: false, error: "not paused" };
+  }
+  try {
+    const ctx = getPlaybackAudioContext();
+    if (ctx.state === "suspended") await ctx.resume();
+    await activePlayback.audioEl.play();
+    setState("playing");
+    notifyPythonPlayback({ type: "playing", gen: activePlayback.gen });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraSeek = (time) => {
+  if (!activePlayback || !activePlayback.audioEl) {
+    return { ok: false, error: "no track" };
+  }
+  try {
+    const el = activePlayback.audioEl;
+    const dur = Number.isFinite(el.duration) ? el.duration : 0;
+    const target = Math.max(0, dur > 0 ? Math.min(dur - 0.5, Number(time)) : Number(time));
+    el.currentTime = Math.max(0, target);
+    return { ok: true, currentTime: el.currentTime, duration: dur };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraSetVolume = (vol) => {
+  desiredVolume = Math.max(0, Math.min(100, Number(vol)));
+  updateMusicBusGain(0.02);
+  return { ok: true, volume: desiredVolume };
+};
+
+window.agoraGetCurrentTime = () => {
+  if (!activePlayback || !activePlayback.audioEl) return 0;
+  const t = activePlayback.audioEl.currentTime;
+  return Number.isFinite(t) ? t : 0;
+};
+
+/* -------------------- Public AI Speech (TTS) API -------------------- */
+
+window.agoraPrewarmSpeech = async () => {
+  try {
+    await loadAgoraSdk();
+    if (!client) return { ok: false, error: "not joined" };
+    const pubRes = await ensureMixerPublished();
+    await ensurePlaybackAudioContextRunning();
+    if (!activePlayback && !activeSpeech && speechQueue.length === 0) {
+      scheduleSpeechIdleUnpublish();
+    }
+    const m = pubRes && pubRes.mixer;
+    const destTrack = m && m.destNode && m.destNode.stream ? m.destNode.stream.getAudioTracks()[0] : null;
+    return {
+      ok: true,
+      justPublished: !!(pubRes && pubRes.justPublished),
+      trackState: destTrack ? destTrack.readyState : "none",
+    };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraSpeakUrl = async (url, volume = 85, duckMusic = true, duckRatio = 0.25, streamId = null) => {
+  clearSpeechQueue();
+  const gen = ++_speechGen;
+  const sid = streamId ? String(streamId) : String(gen);
+  return await startSpeechPlayback(url, gen, { volume, duckMusic, duckRatio, streamId: sid });
+};
+
+window.agoraEnqueueSpeechUrl = async (url, volume = 85, duckMusic = true, duckRatio = 0.25, streamId = null) => {
+  const sid = streamId ? String(streamId) : null;
+  if (sid && activeSpeechStreamId === sid && (activeSpeech || speechQueue.length > 0)) {
+    const preloadedEl = new Audio();
+    preloadedEl.crossOrigin = "anonymous";
+    preloadedEl.preload = "auto";
+    preloadedEl.src = url;
+    speechQueue.push({
+      srcUrl: url,
+      preloadedEl,
+      blobUrl: null,
+      volume,
+      duckMusic,
+      duckRatio,
+      streamId: sid,
+    });
+    return { ok: true, queued: true, queueLength: speechQueue.length, gen: _speechGen, streamId: sid };
+  }
+  return await window.agoraSpeakUrl(url, volume, duckMusic, duckRatio, sid);
+};
+
+window.agoraSpeakLocal = async (base64Data, mimeType, volume = 85, duckMusic = true, duckRatio = 0.25, streamId = null) => {
+  clearSpeechQueue();
+  const gen = ++_speechGen;
+  const sid = streamId ? String(streamId) : String(gen);
+  try {
+    const blobUrl = base64ToBlobUrl(base64Data, mimeType);
+    return await startSpeechPlayback(blobUrl, gen, { blobUrl, volume, duckMusic, duckRatio, streamId: sid });
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraEnqueueSpeechLocal = async (base64Data, mimeType, volume = 85, duckMusic = true, duckRatio = 0.25, streamId = null) => {
+  const sid = streamId ? String(streamId) : null;
+  if (sid && activeSpeechStreamId === sid && (activeSpeech || speechQueue.length > 0)) {
+    try {
+      const blobUrl = base64ToBlobUrl(base64Data, mimeType);
+      const preloadedEl = new Audio();
+      preloadedEl.crossOrigin = "anonymous";
+      preloadedEl.preload = "auto";
+      preloadedEl.src = blobUrl;
+      speechQueue.push({
+        srcUrl: blobUrl,
+        preloadedEl,
+        blobUrl,
+        volume,
+        duckMusic,
+        duckRatio,
+        streamId: sid,
+      });
+      return { ok: true, queued: true, queueLength: speechQueue.length, gen: _speechGen, streamId: sid };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  }
+  return await window.agoraSpeakLocal(base64Data, mimeType, volume, duckMusic, duckRatio, sid);
+};
+
+window.agoraStartPcmStream = async (
+  sampleRate = 24000,
+  volume = 85,
+  duckMusic = true,
+  duckRatio = 0.25,
+  streamId = null
+) => {
+  try {
+    await loadAgoraSdk();
+    if (!client) return { ok: false, error: "not joined" };
+
+    clearSpeechQueue();
+    stopActivePcmStream();
+    const prev = activeSpeech;
+    activeSpeech = null;
+    if (prev) disposeAudioElementHandle(prev);
+
+    const gen = ++_speechGen;
+    const sid = streamId ? String(streamId) : String(gen);
+    const sr = Math.max(8000, Math.min(96000, Number(sampleRate) || 24000));
+
+    const m = ensureMixerGraph();
+    const ctx = getPlaybackAudioContext();
+    updateSpeechBusGain(volume, 0.02);
+
+    if (duckMusic) {
+      musicDuckMultiplier = Math.max(0.0, Math.min(1.0, Number(duckRatio)));
+      updateMusicBusGain(0.08);
+    }
+
+    const pubRes = await ensureMixerPublished();
+    await ensurePlaybackAudioContextRunning();
+    await waitPublishWarmupIfNeeded(pubRes && pubRes.justPublished, pubRes && pubRes.mixer);
+    if (gen !== _speechGen) {
+      return { ok: false, error: "superseded" };
+    }
+
+    activePcmStream = {
+      gen,
+      streamId: sid,
+      sampleRate: sr,
+      nextStartTime: 0,
+      sources: new Set(),
+      endedInput: false,
+      duckMusic: !!duckMusic,
+    };
+    activeSpeechStreamId = sid;
+
+    const destTrack = m.destNode && m.destNode.stream ? m.destNode.stream.getAudioTracks()[0] : null;
+    notifyPythonSpeech({ type: "started", gen, duration: 0 });
+    return {
+      ok: true,
+      gen,
+      streamId: sid,
+      sampleRate: sr,
+      audioCtxState: ctx.state,
+      audioCtxTime: Number((ctx.currentTime || 0).toFixed(3)),
+      trackState: destTrack ? destTrack.readyState : "none",
+      connState: client && client.connectionState ? String(client.connectionState) : "unknown",
+      localTracks: client && Array.isArray(client.localTracks) ? client.localTracks.length : -1,
+      voiceStateOk: !!m.lastVoiceStateOk,
+      voiceStateErr: m.lastVoiceStateErr || "",
+      micMuted: currentMicMuted,
+    };
+  } catch (e) {
+    stopActivePcmStream();
+    musicDuckMultiplier = 1.0;
+    updateMusicBusGain(0.15);
+    await maybeUnpublishMixerIfIdle();
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraPushPcmChunk = (base64Pcm16, streamId = null) => {
+  const stream = activePcmStream;
+  if (!stream) return { ok: false, error: "no active pcm stream" };
+  if (streamId && String(streamId) !== stream.streamId) {
+    return { ok: false, error: "stream superseded" };
+  }
+  if (!mixer || !mixer.speechBusGain) {
+    return { ok: false, error: "mixer unavailable" };
+  }
+  try {
+    const raw = atob(String(base64Pcm16 || ""));
+    const nSamples = Math.floor(raw.length / 2);
+    if (nSamples <= 0) return { ok: true, samples: 0 };
+
+    const bytes = new Uint8Array(nSamples * 2);
+    for (let i = 0; i < nSamples * 2; i++) {
+      bytes[i] = raw.charCodeAt(i);
+    }
+    const view = new DataView(bytes.buffer);
+    const ctx = getPlaybackAudioContext();
+    const audioBuf = ctx.createBuffer(1, nSamples, stream.sampleRate);
+    const ch0 = audioBuf.getChannelData(0);
+    for (let i = 0; i < nSamples; i++) {
+      ch0[i] = view.getInt16(i * 2, true) / 32768.0;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(mixer.speechBusGain);
+
+    const now = ctx.currentTime;
+    const leadGuard = 0.025;
+    const startAt = Math.max(now + leadGuard, stream.nextStartTime || 0);
+    stream.nextStartTime = startAt + audioBuf.duration;
+    stream.sources.add(src);
+
+    src.onended = () => {
+      stream.sources.delete(src);
+      try { src.disconnect(); } catch (_) {}
+      if (activePcmStream === stream && stream.endedInput && stream.sources.size === 0) {
+        finalizePcmStream(stream);
+      }
+    };
+
+    src.start(startAt);
+    return { ok: true, samples: nSamples, duration: audioBuf.duration, scheduledAt: startAt };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
+};
+
+window.agoraFinishPcmStream = (streamId = null) => {
+  const stream = activePcmStream;
+  if (!stream) return { ok: true, alreadyEnded: true };
+  if (streamId && String(streamId) !== stream.streamId) {
+    return { ok: false, error: "stream superseded" };
+  }
+  stream.endedInput = true;
+  if (stream.sources.size === 0) {
+    finalizePcmStream(stream);
+  }
+  return { ok: true, remainingSources: stream.sources.size };
+};
+
+window.agoraStopSpeech = async () => {
+  await stopCurrentSpeech({ bumpGen: true });
+  return { ok: true };
+};
+
+/* -------------------- Debug Status -------------------- */
+
+window.agoraGetStatus = () => {
+  const el = activePlayback ? activePlayback.audioEl : null;
+  const currentTime = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
+  const duration = el && Number.isFinite(el.duration) ? el.duration : 0;
+  const destTrack = mixer && mixer.destNode && mixer.destNode.stream
+    ? mixer.destNode.stream.getAudioTracks()[0]
+    : null;
+
+  return {
+    state: _state,
+    hasClient: !!client,
+    currentOopzUid,
+    currentAgoraUid,
+    currentMicMuted,
+    currentSpeakerMuted,
+    desiredVolume,
+    musicDuckMultiplier,
+    desiredSpeechVolume,
+    isSpeaking: !!(activeSpeech || activePcmStream),
+    audioEncoderConfig: window.AGORA_AUDIO_ENCODER_CONFIG || "high_quality_stereo",
+    loudnessNormalize: window.AGORA_LOUDNESS_NORMALIZE !== false,
+    listenEnabled,
+    remoteSpeakers: Array.from(remoteCaptures.keys()),
+    hasTrack: !!(mixer && mixer.published),
+    audioCtxState: playbackAudioCtx ? playbackAudioCtx.state : "none",
+    destTrackState: destTrack ? destTrack.readyState : "none",
+    currentTime,
+    duration,
+    ws: window.agoraWsUrls(),
+  };
+};
+</script>
+</body>
+</html>

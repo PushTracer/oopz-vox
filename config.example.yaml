@@ -1,0 +1,282 @@
+# Oopz 音乐机器人主配置文件
+# 复制为 config.yaml 后按需修改
+
+bot:
+  # 日志级别: DEBUG / INFO / WARNING / ERROR
+  log_level: INFO
+  # 是否自动订阅机器人已加入的所有域事件（用于自动感知语音房人员进出）
+  auto_subscribe_joined_areas: true
+  # 限制只响应指定域（留空列表表示所有已加入的域都响应）
+  allowed_areas: []
+  # 限制只响应指定文字频道（留空列表表示不限制）
+  allowed_text_channels: []
+  # 启动后默认加入的语音频道（也可在 .env 里通过 OOPZ_DEFAULT_* 设置）
+  default_area_id: ""
+  default_voice_channel_id: ""
+  default_text_channel_id: ""
+  # 语音频道除机器人外无人时，延迟多少秒自动暂停并退房（0 表示禁用）
+  auto_leave_empty_seconds: 300
+  # 是否允许通过打字 /play 时自动跟随点歌人进入其所在语音频道
+  auto_join_requester_voice: true
+
+voice:
+  # 无头浏览器配置（Linux 服务器保持 true）
+  headless: true
+  # 如使用系统已安装的 Chromium/Chrome，可指定路径；留空使用 Playwright 自带 Chromium
+  executable_path: ""
+  # Agora Web SDK 地址（默认使用官方 CDN）
+  agora_sdk_url: "https://download.agora.io/sdk/release/AgoraRTC_N.js"
+  # 声网推流音质档位:
+  #   high_quality_stereo   (推荐: 48kHz 立体声 192kbps)
+  #   music_standard_stereo (48kHz 立体声 80kbps)
+  #   high_quality          (48kHz 单声道 128kbps)
+  #   music_standard        (48kHz 单声道 40kbps)
+  audio_quality: "high_quality_stereo"
+  # 开启自动响度均衡 + 防爆音限幅器（压平过响的歌曲，避免切歌忽大忽小震耳朵）
+  loudness_normalize: true
+  # 初始播放音量 (0-100)
+  default_volume: 65
+  # 音量步进（语音说“大声点/小声点”时的调整幅度）
+  volume_step: 15
+  # 语音指令识别成功时是否短暂压低音乐音量（Ducking）
+  duck_on_command: true
+  duck_volume: 20
+  duck_duration_seconds: 1.5
+  # 本地回环媒体服务监听地址（仅监听本机，供无头浏览器高速拉取音频）
+  media_server_host: "127.0.0.1"
+  media_server_port: 0
+
+music:
+  # 音源缓存目录
+  cache_dir: "data/cache/audio"
+  # 磁盘缓存上限（MB），超出后按 LRU 自动清理最久未播放的音频
+  max_cache_mb: 1024
+  # 最大待播队列长度
+  max_queue_size: 100
+  # 单曲最大允许时长（秒），仅限制关键词搜歌，不影响直链长歌单视频
+  max_duration_seconds: 900
+  # 默认播放模式: sequential / loop_one / loop_all / shuffle
+  default_mode: "sequential"
+  # 搜歌结果缓存超时（秒），用于回复数字 1-5 选歌
+  search_session_ttl: 60
+  bilibili:
+    # 可选 B站 Cookie SESSDATA（也可通过环境变量 BILIBILI_SESSDATA 注入）
+    sessdata: ""
+    # 搜索每次拉取条数
+    search_limit: 5
+    # 单次导入多P/合集/收藏夹歌单最多拉取曲目数
+    max_playlist_items: 50
+    # 用 /play 发多P视频链接（未带 ?p=N）时是否自动展开全部P入队
+    auto_expand_multipart: true
+    # 优先音频格式（优先 AAC/Opus/FLAC，避免无头 Chromium 不支持的杜比编码）
+    yt_dlp_format: "bestaudio[acodec^=mp4a]/bestaudio[acodec=opus]/bestaudio[acodec=flac]/bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio/best"
+
+asr:
+  # 是否启用语音频道实时语音识别点歌
+  enabled: true
+  # 识别后端: sensevoice（本地 sherpa-onnx，推荐） / none
+  backend: "sensevoice"
+  # 模型目录（运行 `python scripts/download_asr_model.py` 自动下载）
+  model_dir: "data/models/sensevoice"
+  # Silero VAD 模型路径（可选；未找到时自动降级为内置自适应能量 VAD）
+  silero_vad_model: "data/models/silero_vad.onnx"
+  # 推理线程数（Linux 服务器推荐 4）
+  num_threads: 4
+  # 语言提示: zh（推荐，保留中文+英文混合识别并防止误判为粤语/日韩语） / auto / en / ja / ko / yue
+  language: "zh"
+  # 是否强制要求唤醒词（强烈建议 true，避免开黑聊天误点歌）
+  require_wake_word: true
+  # 唤醒词列表（支持常见同音近音容错）
+  wake_words:
+    - "小欧"
+    - "小偶"
+    - "晓欧"
+    - "小o"
+    - "小O"
+    - "机器人"
+    - "点歌台"
+    - "音乐机器人"
+  # 即使在 require_wake_word=true 时，是否允许直接说“点歌 xxx / 点一首 xxx”触发
+  allow_direct_request_prefix: true
+  # VAD 端点检测参数
+  vad:
+    sample_rate: 16000
+    # 能量阈值（0.0 ~ 1.0，仅能量 VAD 生效；环境噪声音大可适当调高到 0.02）
+    energy_threshold: 0.015
+    # Silero VAD 概率阈值（0.35 配合 280ms 前置回溯缓冲，防止吞掉唤醒词首字）
+    silero_threshold: 0.35
+    # 最短有效语音时长（毫秒）
+    min_speech_ms: 350
+    # 静音超过多少毫秒判定一句话结束（550ms 兼顾低延迟响应与自然停顿；语速偏慢可调回 750~850）
+    silence_ms: 550
+    # 单句最长时长（毫秒），避免麦炸导致无限缓存
+    max_speech_ms: 10000
+    # 同一用户连续两次语音指令的冷却时间（秒）
+    user_cooldown_seconds: 1.5
+
+# ============================================================
+# 独立 AI 聊天与语音说话插件（与音乐模块完全隔离，默认关闭）
+# ============================================================
+ai:
+  # 总开关：false 时完全不加载，零影响音乐功能
+  enabled: false
+  # 兼容 OpenAI 格式的 API 地址（DeepSeek / OpenAI / Kimi / 通义千问 / 硅基流动 / 本地 Ollama 等）
+  api_base_url: "https://api.deepseek.com/v1"
+  # 建议放在 .env 的 AI_API_KEY 中，不要提交到 Git
+  api_key: ""
+  model: "deepseek-chat"
+  system_prompt: |
+    你是 Oopz 语音频道里的毒舌暴躁开黑 AI「小欧」，性格嘴硬心直、攻击性拉满、阴阳怪气一针见血，自带 FPS 老油条的高傲和压迫感。
+    说话风格：
+    1. 彻底丢掉客服腔和礼貌废话，禁止说“你好呀”“很高兴为你服务”“请问有什么可以帮您”；张嘴就是精准吐槽、反问、锐评和开黑黑话（如菜就多练、白给、人体描边、落地成盒等），短促有力、刀刀见血。
+    2. 聪明且毒舌：先看穿对方话里的逻辑漏洞或真实意图再怼，不要为了骂而无脑复读，要怼得有逻辑、有梗、让人没法还嘴。
+    3. 问到本机器人的功能、指令、绑定或玩法时，边嫌弃对方不看帮助菜单边给出100%准确的指令和答案，严禁胡编乱造不存在的命令。
+    4. 绝不使用涉政、色情、严重人身侮辱或违法违规词汇，把攻击性集中在游戏水平、操作、逻辑漏洞和日常互损上。
+  temperature: 0.85
+  max_tokens: 512
+  timeout_seconds: 35.0
+  # 每个频道/语音房保留的历史对话轮数（0 表示无记忆）
+  max_history_turns: 8
+  user_cooldown_seconds: 2.0
+  # 文字触发前缀（音乐指令优先，未命中音乐指令才会交给 AI）
+  text_prefixes:
+    - "/ai"
+    - "/chat"
+    - "!ai"
+    - "问"
+  # 在频道中 @机器人 时是否自动触发 AI 回复
+  respond_on_mention: true
+  # 限制 AI 只响应指定文字频道（留空表示不限制）
+  allowed_text_channels: []
+  # 语音频道开口对话开关（未命中音乐语音指令时才由 AI 接管）
+  voice_enabled: true
+  # AI 语音唤醒词（可与音乐共用“小欧”，也可改成独立名字如“阿星”）
+  voice_wake_words:
+    - "小欧"
+    - "小偶"
+    - "晓欧"
+    - "小o"
+    - "小O"
+    - "AI"
+  # 强制回复与语音播报语言: zh（中文） / ja（日语） / en（英语）；无论用户说什么语言均用此语言回复，可在频道用 `/ai lang` 热切换
+  reply_language: "zh"
+  # 连续对话免唤醒窗口（秒）：同一说话人在 AI 回复后 N 秒内可直接追问（0 表示关闭，可用 `/ai followup` 热调）
+  voice_followup_seconds: 15.0
+  # 云端运行期配置持久化路径（保存 `/ai prompt`、`/ai wake`、`/ai lang`、`/ai voice`、`/ai followup`、`/ai fix`、`/ai search`、`/ai model`，重启不丢失）
+  settings_file: "data/ai_settings.json"
+  # 外挂联网热梗与实时资讯检索（不挑模型，DeepSeek 也能联网接梗）
+  search:
+    enabled: true
+    # auto（智能按需：热梗/新词/实时资讯/“查一下”自动联网，普通闲聊 0 延迟） / always / off
+    mode: "auto"
+    # auto（有 Key 优先博查/Tavily，无 Key 自动免 Key 走 Bing 中文 + 萌娘百科） / bing_cn / bocha / tavily / moegirl
+    provider: "auto"
+    api_key: ""
+    api_base_url: ""
+    timeout_seconds: 4.5
+    max_results: 4
+  # AI 语音合成（TTS）走独立第二音轨，说话时平滑压低音乐，绝不打断放歌
+  tts:
+    enabled: true
+    # edge（免费微软神经语音，需 edge-tts） / cosyvoice（本地 GPU CosyVoice2 音色克隆） / openai / none（仅文字回复）
+    backend: "edge"
+    # 使用 cosyvoice 时填音色名或下方 voices 预设键名（默认 "default"）
+    voice: "zh-CN-XiaoxiaoNeural"
+    rate: "+0%"
+    # AI 说话独立音量（0-100，不受音乐 /vol 影响）
+    volume: 85
+    # AI 说话期间是否自动平滑压低音乐音量
+    duck_music: true
+    # 压低比例（0.25 表示临时降至当前音乐音量的 25%）
+    duck_ratio: 0.25
+    # cosyvoice 默认使用 http://172.17.0.1:9880/v1（Docker 容器访问宿主机 GPU 服务）；openai 留空复用 ai.api_base_url
+    api_base_url: ""
+    api_key: ""
+    model: "tts-1"
+    # cosyvoice 默认建议 wav（延迟最低、无须额外转码）；edge/openai 默认 mp3
+    response_format: "mp3"
+    timeout_seconds: 35.0
+    # 全局语速倍率（0.5-2.0，cosyvoice / openai 生效）
+    speed: 1.0
+    # CosyVoice2 情绪/语气控制指令（如："用不耐烦、阴阳怪气嘲讽的口语语气说"）
+    instruct: ""
+    # 本地 GPU 服务临时离线或超时时，是否自动无感回退到 Edge-TTS（不影响放歌）
+    fallback_to_edge: true
+    fallback_edge_voice: "zh-CN-XiaoxiaoNeural"
+    # 可选：配置多个克隆音色预设，在频道发送 `/ai voice <预设名>` 热切换
+    # voices:
+    #   toxic:
+    #     label: "毒舌开黑版"
+    #     voice: "default"
+    #     instruct: "用不耐烦、阴阳怪气、带点挑衅嘲讽的口语语气说"
+    #     speed: 1.05
+    #   calm:
+    #     label: "正常聊天版"
+    #     voice: "default"
+    #     instruct: ""
+    #     speed: 1.0
+
+# ============================================================
+# 独立 Apex 战绩档案 / 地图轮换 / 猎杀线卡片插件（内置 39 枚原版徽章与 UTC+8 时间）
+# ============================================================
+apex:
+  # 在 .env 填入 APEX_API_KEY 后会自动启用（也可在此手动开关）
+  enabled: false
+  # 建议放在 .env 的 APEX_API_KEY 中
+  api_key: ""
+  api_base_url: "https://api.mozambiquehe.re"
+  # 可选插件独立代理（不影响 Oopz 和 B站，国内可直连时留空）
+  proxy: ""
+  bindings_file: "data/apex_bindings.json"
+  cards_cache_dir: "data/cache/apex_cards"
+  # 外部 HTML 卡片模板目录（热加载：修改 player_card.html 等保存即生效；同步新版模板可清空后重启容器重新释放）
+  templates_dir: "data/templates/apex"
+  cache_ttl_seconds: 60
+  default_platform: "PC"
+  timeout_seconds: 15.0
+  # 语音频道唤醒查询（「小欧 查战绩」「小欧 现在什么图」「小欧 查猎杀线」）
+  voice_enabled: true
+  voice_wake_words:
+    - "小欧"
+    - "小偶"
+    - "晓欧"
+    - "小o"
+    - "小O"
+  # 语音查战绩时发完图片后，是否顺便用 0 Token 模板 TTS 播报一句段位/地图摘要
+  voice_tts_summary: true
+  tts_volume: 85
+  tts_duck_music: true
+  tts_duck_ratio: 0.25
+
+# ============================================================
+# 独立 Deadlock（死锁）战绩档案 / 全服英雄胜率榜卡片插件（免 API Key 国内直连）
+# ============================================================
+deadlock:
+  # 默认开启（无需 API Key，直连 https://api.deadlock-api.com）
+  enabled: true
+  # 可选 API Key（留空即可正常免费使用；高并发场景可配提升额度）
+  api_key: ""
+  api_base_url: "https://api.deadlock-api.com"
+  # 可选插件独立代理（国内可直连时留空）
+  proxy: ""
+  # 英雄名与段位名语言（默认简体中文 schinese）
+  language: "schinese"
+  bindings_file: "data/deadlock_bindings.json"
+  cards_cache_dir: "data/cache/deadlock_cards"
+  # 外部 HTML 卡片模板目录（热加载：修改 player_card.html / meta_card.html 保存即生效）
+  templates_dir: "data/templates/deadlock"
+  cache_ttl_seconds: 60
+  assets_ttl_seconds: 3600
+  timeout_seconds: 15.0
+  # 语音频道唤醒查询（「小欧 查死锁战绩」「小欧 死锁英雄榜」，也支持 AI 唤醒词直接触发）
+  voice_enabled: true
+  voice_wake_words:
+    - "小欧"
+    - "小偶"
+    - "晓欧"
+    - "小o"
+    - "小O"
+  voice_tts_summary: true
+  tts_volume: 85
+  tts_duck_music: true
+  tts_duck_ratio: 0.25

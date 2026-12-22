@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<!--
+  Apex 玩家战绩档案卡片模板（ALGS Champion Dossier · 热加载）
+  修改保存后直接发 `查战绩` 立即生效，无需重启容器！
+  可用占位符：
+    {{font_stack}}               字体栈
+    {{bg_banner_css}}            背景样式（含当前传奇横幅图渐变）
+    {{accent_color}}             段位主色调
+    {{glow_color}}               段位发光色
+    {{online_color}}             在线状态灯颜色
+    {{player_name}}              EA 游戏名
+    {{alias_html}}               Oopz 昵称标签 HTML
+    {{avatar_html}}              头像或首字母徽章 HTML
+    {{platform}}                 平台 (PC/PS4/X1)
+    {{state_text}}               在线状态（游戏中/大厅在线/离线）
+    {{level}}                    当前转生等级
+    {{effective_level}}          账号累计总等级 (levelPrestige * 500 + level)
+    {{prestige_text}}            声望文本
+    {{level_progress_pct}}       升级进度百分比 (0-100)
+    {{battlepass_level}}         通行证等级
+    {{battlepass_chip_html}}     通行证等级徽章 HTML（lv>0 时显示）
+    {{rank_img_html}}            段位徽章 HTML
+    {{display_rank}}             中文段位（如 钻石 II）
+    {{rank_score}}               排位 RP 分数（带千分位）
+    {{rank_season_html}}         排位赛季标签 HTML
+    {{rank_meta_html}}           全服百分比 + 平台排名标签 HTML
+    {{ladder_html}}              平台排名标签 HTML（兼容旧模板）
+    {{career_kpi_html}}          生涯 4 格 KPI 总览 HTML
+    {{display_legend}}           当前传奇中文名
+    {{selected_legend}}          当前传奇英文名
+    {{legend_icon_html}}         传奇立绘图标 HTML
+    {{legend_watermark}}         背景大字水印（传奇英文名）
+    {{cosmetics_html}}           当前传奇装扮标签 HTML（皮肤/边框/姿势/开场白）
+    {{badges_html}}              当前传奇装备徽章展示台 HTML
+    {{tracker_cards_html}}       当前传奇追踪器数据卡片 HTML
+    {{top_legends_section_html}} 常用传奇战绩 2x2 面板 HTML
+    {{updated_at}}               查询时间
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: transparent;
+    font-family: {{font_stack}};
+    color: #f4f4f5;
+    padding: 0;
+  }
+  #card {
+    width: 1040px;
+    border-radius: 18px;
+    overflow: hidden;
+    position: relative;
+    {{bg_banner_css}}
+    background-size: cover;
+    background-position: center right;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 28px 72px rgba(0, 0, 0, 0.82), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Tactical grid & diagonal carbon micro-texture */
+  #card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+      repeating-linear-gradient(
+        -45deg,
+        rgba(255, 255, 255, 0.015) 0px,
+        rgba(255, 255, 255, 0.015) 1px,
+        transparent 1px,
+        transparent 16px
+      );
+    background-size: 48px 48px, 48px 48px, auto;
+    pointer-events: none;
+  }
+  #card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(circle at 84% 16%, {{glow_color}}, transparent 42%),
+      radial-gradient(circle at 8% 8%, rgba(218, 41, 42, 0.24), transparent 36%);
+    opacity: 0.34;
+    pointer-events: none;
+  }
+  .top-stripe {
+    height: 6px;
+    background: linear-gradient(90deg, #da292a 0%, #ef4444 35%, {{accent_color}} 70%, #facc15 100%);
+    box-shadow: 0 0 18px rgba(239, 68, 68, 0.55);
+    position: relative;
+    z-index: 3;
+  }
+  .inner {
+    position: relative;
+    z-index: 2;
+    padding: 22px 30px 20px 30px;
+  }
+
+  /* Top Tactical HUD Bar */
+  .hud-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding-bottom: 13px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+  }
+  .brand {
+    font-size: 13px;
+    letter-spacing: 3px;
+    color: #f8fafc;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-shadow: 0 0 16px rgba(239, 68, 68, 0.45);
+  }
+  .brand-delta {
+    width: 20px;
+    height: 20px;
+    filter: drop-shadow(0 0 8px rgba(239, 68, 68, 0.75));
+  }
+  .hud-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .hud-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 5px;
+    background: rgba(10, 12, 18, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    color: #e4e4e7;
+    text-transform: uppercase;
+  }
+  .hud-pill.season {
+    color: #fde68a;
+    border-color: rgba(245, 158, 11, 0.42);
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.18), rgba(218, 41, 42, 0.14));
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: {{online_color}};
+    box-shadow: 0 0 10px {{online_color}};
+  }
+
+  /* Hero Row */
+  .hero-row {
+    display: grid;
+    grid-template-columns: 1.24fr 1fr;
+    gap: 18px;
+    margin-bottom: 16px;
+  }
+  .identity-panel {
+    position: relative;
+    background: linear-gradient(135deg, rgba(13, 16, 24, 0.94), rgba(8, 10, 15, 0.90));
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-top: 2px solid rgba(239, 68, 68, 0.65);
+    border-radius: 14px;
+    padding: 20px 22px;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+  }
+  .identity-panel::after {
+    content: "";
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 14px;
+    height: 14px;
+    border-top: 2px solid rgba(239, 68, 68, 0.65);
+    border-right: 2px solid rgba(239, 68, 68, 0.65);
+  }
+  .avatar-wrap {
+    position: relative;
+    width: 86px;
+    height: 86px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, rgba(218, 41, 42, 0.42), rgba(20, 24, 36, 0.98));
+    border: 2px solid {{accent_color}};
+    box-shadow: 0 0 24px {{glow_color}}, inset 0 0 18px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .avatar-monogram {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 38px;
+    font-weight: 900;
+    font-style: italic;
+    color: #ffffff;
+    text-shadow: 0 3px 14px rgba(0, 0, 0, 0.65);
+  }
+  .avatar-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    background: #141722;
+  }
+  .identity-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .player-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .player-name {
+    font-size: 38px;
+    font-weight: 900;
+    letter-spacing: 0.4px;
+    background: linear-gradient(180deg, #ffffff 30%, #cbd5e1 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 3px 14px rgba(0, 0, 0, 0.75));
+    line-height: 1.1;
+  }
+  .alias-tag {
+    font-size: 13px;
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.34);
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-weight: 700;
+  }
+  .level-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    font-size: 12px;
+    color: #e4e4e7;
+    font-weight: 800;
+  }
+  .lvl-chip {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 4px 10px;
+    border-radius: 5px;
+  }
+  .xp-wrap {
+    margin-top: 12px;
+  }
+  .xp-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 700;
+    color: #a1a1aa;
+    margin-bottom: 5px;
+  }
+  .xp-track {
+    height: 8px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+  }
+  .xp-fill {
+    height: 100%;
+    border-radius: 3px;
+    background: linear-gradient(90deg, #da292a 0%, {{accent_color}} 60%, #facc15 100%);
+    box-shadow: 0 0 12px {{glow_color}};
+  }
+
+  /* Grand Rank Monolith */
+  .rank-panel {
+    position: relative;
+    background: linear-gradient(135deg, rgba(18, 22, 34, 0.95), rgba(9, 11, 16, 0.92));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 5px solid {{accent_color}};
+    border-radius: 14px;
+    padding: 16px 22px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    overflow: hidden;
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45), inset 0 0 36px rgba(0, 0, 0, 0.35);
+  }
+  .rank-panel::before {
+    content: "";
+    position: absolute;
+    left: -20px;
+    top: -30px;
+    width: 210px;
+    height: 210px;
+    background: radial-gradient(circle, {{glow_color}} 0%, transparent 70%);
+    opacity: 0.42;
+    pointer-events: none;
+  }
+  .rank-panel::after {
+    content: "";
+    position: absolute;
+    bottom: 10px;
+    right: 10px;
+    width: 14px;
+    height: 14px;
+    border-bottom: 2px solid {{accent_color}};
+    border-right: 2px solid {{accent_color}};
+    opacity: 0.7;
+  }
+  .rank-crest {
+    position: relative;
+    z-index: 1;
+    width: 104px;
+    height: 104px;
+    object-fit: contain;
+    filter: drop-shadow(0 0 22px {{glow_color}}) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.65));
+    flex-shrink: 0;
+  }
+  .rank-crest-fallback {
+    position: relative;
+    z-index: 1;
+    width: 92px;
+    height: 92px;
+    border-radius: 14px;
+    border: 2px solid {{accent_color}};
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 28px;
+    font-weight: 900;
+    background: rgba(255, 255, 255, 0.04);
+    flex-shrink: 0;
+  }
+  .rank-kicker {
+    font-size: 11px;
+    letter-spacing: 1.4px;
+    color: #94a3b8;
+    font-weight: 800;
+    text-transform: uppercase;
+  }
+  .rank-title {
+    font-size: 34px;
+    font-weight: 900;
+    color: {{accent_color}};
+    line-height: 1.08;
+    margin-top: 3px;
+    text-shadow: 0 0 22px {{glow_color}};
+  }
+  .rank-rp {
+    font-size: 30px;
+    font-weight: 900;
+    color: #ffffff;
+    margin-top: 4px;
+    line-height: 1.08;
+    letter-spacing: 0.5px;
+  }
+  .rank-rp span {
+    font-size: 13px;
+    color: #94a3b8;
+    margin-left: 5px;
+    font-weight: 800;
+  }
+  .rank-meta-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .rank-meta-pill {
+    font-size: 11px;
+    font-weight: 800;
+    padding: 3px 9px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e4e4e7;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .rank-meta-pill.pct {
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(245, 158, 11, 0.36);
+  }
+  .ladder-pill {
+    font-size: 11px;
+    font-weight: 800;
+    padding: 3px 9px;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    color: #bae6fd;
+  }
+
+  /* Career Telemetry KPI Strip */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .kpi-card {
+    position: relative;
+    background: linear-gradient(160deg, rgba(17, 21, 32, 0.92), rgba(9, 11, 17, 0.90));
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-top: 2px solid rgba(255, 255, 255, 0.16);
+    border-radius: 12px;
+    padding: 14px 16px;
+    overflow: hidden;
+  }
+  .kpi-card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 44px;
+    height: 2px;
+    background: #ef4444;
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.8);
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: #94a3b8;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+  .kpi-val {
+    font-size: 28px;
+    font-weight: 900;
+    color: #ffffff;
+    margin-top: 5px;
+    line-height: 1.1;
+    letter-spacing: 0.3px;
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: #64748b;
+    margin-top: 4px;
+    font-weight: 600;
+  }
+
+  /* Active Legend Combat Showcase + Equipped Badge Pedestals */
+  .spotlight-panel {
+    position: relative;
+    background: linear-gradient(145deg, rgba(16, 20, 30, 0.94), rgba(8, 10, 15, 0.92));
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 15px;
+    padding: 18px 22px 20px 22px;
+    margin-bottom: 16px;
+    overflow: hidden;
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+  }
+  .spotlight-panel::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 4px;
+    background: linear-gradient(180deg, #ef4444 0%, {{accent_color}} 100%);
+  }
+  .legend-watermark {
+    position: absolute;
+    right: 26px;
+    top: 4px;
+    font-size: 86px;
+    font-weight: 900;
+    font-style: italic;
+    letter-spacing: 4px;
+    color: rgba(255, 255, 255, 0.036);
+    pointer-events: none;
+    user-select: none;
+    line-height: 1;
+  }
+  .spotlight-head {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 16px;
+  }
+  .legend-left {
+    flex: 1;
+    min-width: 260px;
+  }
+  .legend-ident {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .legend-icon {
+    width: 96px;
+    height: 96px;
+    object-fit: contain;
+    border-radius: 14px;
+    background: radial-gradient(circle at 50% 40%, rgba(239, 68, 68, 0.16), rgba(10, 12, 18, 0.9));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 5px;
+    filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.72));
+    flex-shrink: 0;
+  }
+  .legend-name {
+    font-size: 32px;
+    font-weight: 900;
+    color: #ffffff;
+    line-height: 1.08;
+    text-shadow: 0 3px 14px rgba(0, 0, 0, 0.65);
+  }
+  .legend-sub {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: #f87171;
+    margin-top: 3px;
+  }
+  .cosmetics-strip {
+    display: flex;
+    gap: 7px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+  }
+  .cosmetic-pill {
+    font-size: 11px;
+    color: #e4e4e7;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    padding: 4px 10px;
+    border-radius: 5px;
+  }
+  .cosmetic-pill b {
+    color: #94a3b8;
+    font-weight: 800;
+    margin-right: 5px;
+  }
+
+  /* Equipped Badge Medallion Showcase */
+  .badge-showcase {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 12px;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+  .badge-pedestal {
+    position: relative;
+    width: 136px;
+    padding: 10px 8px 9px 8px;
+    border-radius: 12px;
+    background: linear-gradient(175deg, rgba(22, 26, 40, 0.94), rgba(9, 11, 16, 0.96));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-top: 2px solid var(--badge-accent, #ef4444);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .badge-pedestal::before {
+    content: "";
+    position: absolute;
+    top: -18px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 104px;
+    height: 76px;
+    background: radial-gradient(circle, var(--badge-glow, rgba(239, 68, 68, 0.5)), transparent 72%);
+    opacity: 0.72;
+    pointer-events: none;
+  }
+  .badge-pedestal.rarity-mythic {
+    border-color: rgba(248, 113, 113, 0.44);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), 0 0 18px rgba(239, 68, 68, 0.18);
+  }
+  .badge-pedestal.rarity-legendary {
+    border-color: rgba(250, 204, 21, 0.36);
+  }
+  .badge-emblem-wrap {
+    position: relative;
+    width: 78px;
+    height: 78px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1;
+    filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.7));
+  }
+  .badge-official-img {
+    display: block;
+    width: 78px;
+    height: 78px;
+    object-fit: contain;
+    filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 12px var(--badge-glow, rgba(239, 68, 68, 0.45)));
+  }
+  .badge-svg {
+    display: block;
+    width: 68px;
+    height: 74px;
+  }
+  .badge-img-overlay {
+    position: absolute;
+    inset: 4px;
+    width: 56px;
+    height: 62px;
+    object-fit: contain;
+    opacity: 0;
+  }
+  .badge-title {
+    position: relative;
+    z-index: 1;
+    font-size: 13px;
+    font-weight: 900;
+    color: #ffffff;
+    margin-top: 4px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .badge-sub {
+    position: relative;
+    z-index: 1;
+    font-size: 10px;
+    font-weight: 800;
+    color: var(--badge-sec, #fde68a);
+    margin-top: 2px;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  /* Active Legend Trackers */
+  .stats-row {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+  }
+  .stat-box {
+    background: linear-gradient(155deg, rgba(12, 15, 22, 0.92), rgba(7, 9, 14, 0.92));
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-left: 3px solid rgba(239, 68, 68, 0.72);
+    border-radius: 10px;
+    padding: 13px 16px;
+  }
+  .stat-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+  .tracker-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tracker-top {
+    font-size: 11px;
+    color: #fbbf24;
+    font-weight: 800;
+  }
+  .tracker-pos {
+    font-size: 11px;
+    color: #7dd3fc;
+    font-weight: 800;
+  }
+  .stat-val {
+    font-size: 28px;
+    font-weight: 900;
+    color: #ffffff;
+    line-height: 1.12;
+  }
+
+  /* Top Legends 2x2 Roster */
+  .roster-section {
+    margin-bottom: 16px;
+  }
+  .section-title {
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: #94a3b8;
+    font-weight: 900;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .section-title::before {
+    content: "";
+    width: 14px;
+    height: 3px;
+    background: #ef4444;
+    display: inline-block;
+  }
+  .section-title::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.14), transparent);
+  }
+  .roster-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  .roster-card {
+    background: linear-gradient(145deg, rgba(15, 18, 28, 0.90), rgba(8, 10, 15, 0.90));
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    padding: 13px 15px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .roster-icon {
+    width: 60px;
+    height: 60px;
+    object-fit: contain;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    padding: 3px;
+    flex-shrink: 0;
+  }
+  .roster-icon-fallback {
+    width: 60px;
+    height: 60px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    font-weight: 900;
+    color: #e4e4e7;
+    flex-shrink: 0;
+  }
+  .roster-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .roster-name-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .roster-cn {
+    font-size: 16px;
+    font-weight: 900;
+    color: #ffffff;
+  }
+  .roster-en {
+    font-size: 11px;
+    color: #71717a;
+    font-weight: 700;
+  }
+  .roster-stat-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    padding: 2.5px 0;
+    border-top: 1px dashed rgba(255, 255, 255, 0.06);
+  }
+  .roster-stat-name {
+    color: #a1a1aa;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .roster-stat-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .roster-stat-val {
+    color: #f4f4f5;
+    font-weight: 800;
+    font-size: 13px;
+  }
+
+  .footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: #71717a;
+    padding-top: 4px;
+  }
+</style>
+</head>
+<body>
+  <div id="card">
+    <div class="top-stripe"></div>
+    <div class="inner">
+      <div class="hud-bar">
+        <div class="brand">
+          <svg class="brand-delta" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <polygon points="12,2 22,21 16.5,21 12,11.5 7.5,21 2,21" fill="#ef4444"/>
+            <polygon points="12,15 15,21 9,21" fill="#fde047"/>
+          </svg>
+          APEX LEGENDS · 战绩档案
+        </div>
+        <div class="hud-pills">
+          <span class="hud-pill">{{platform}}</span>
+          <span class="hud-pill"><span class="dot"></span>{{state_text}}</span>
+          {{rank_season_html}}
+        </div>
+      </div>
+
+      <div class="hero-row">
+        <div class="identity-panel">
+          {{avatar_html}}
+          <div class="identity-body">
+            <div class="player-row">
+              <div class="player-name">{{player_name}}</div>
+              {{alias_html}}
+            </div>
+            <div class="level-meta">
+              <span class="lvl-chip">Lv.{{level}}{{prestige_text}}</span>
+              <span class="lvl-chip">累计 Lv.{{effective_level}}</span>
+              {{battlepass_chip_html}}
+            </div>
+            <div class="xp-wrap">
+              <div class="xp-head">
+                <span>升级进度</span>
+                <span>{{level_progress_pct}}%</span>
+              </div>
+              <div class="xp-track">
+                <div class="xp-fill" style="width: {{level_progress_pct}}%;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rank-panel">
+          {{rank_img_html}}
+          <div>
+            <div class="rank-kicker">大逃杀排位段位</div>
+            <div class="rank-title">{{display_rank}}</div>
+            <div class="rank-rp">{{rank_score}}<span>RP</span></div>
+            {{rank_meta_html}}
+          </div>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        {{career_kpi_html}}
+      </div>
+
+      <div class="spotlight-panel">
+        <div class="legend-watermark">{{legend_watermark}}</div>
+        <div class="spotlight-head">
+          <div class="legend-left">
+            <div class="legend-ident">
+              {{legend_icon_html}}
+              <div>
+                <div class="rank-kicker">当前出战传奇 · ACTIVE CHAMPION</div>
+                <div class="legend-name">{{display_legend}}</div>
+                <div class="legend-sub">{{selected_legend}}</div>
+              </div>
+            </div>
+            {{cosmetics_html}}
+          </div>
+          {{badges_html}}
+        </div>
+        <div class="stats-row">
+          {{tracker_cards_html}}
+        </div>
+      </div>
+
+      {{top_legends_section_html}}
+
+      <div class="footer">
+        <span>Data: Apex Legends Status</span>
+        <span>更新时间 {{updated_at}}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

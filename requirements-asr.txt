@@ -1,0 +1,2 @@
+# Local offline ASR (SenseVoice-Small + Silero VAD via sherpa-onnx)
+sherpa-onnx>=1.10.0

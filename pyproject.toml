@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oopz-mus"
+version = "0.1.0"
+description = "OopzVox (oopz-vox): Oopz voice & text bot with Bilibili music, local SenseVoice ASR, CosyVoice2 AI voice chat, and Apex/Deadlock stats cards"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+keywords = [
+    "oopz",
+    "bot",
+    "voice",
+    "music",
+    "bilibili",
+    "asr",
+    "sensevoice",
+    "cosyvoice",
+    "apex",
+    "deadlock",
+]
+dependencies = [
+    "oopz-sdk>=0.16.0",
+    "aiohttp>=3.11,<4",
+    "yt-dlp>=2024.12.0",
+    "PyYAML>=6.0",
+    "python-dotenv>=1.0.0",
+    "numpy>=1.26.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/pushtracer/oopz-vox"
+Repository = "https://github.com/pushtracer/oopz-vox"
+
+[project.optional-dependencies]
+asr = [
+    "sherpa-onnx>=1.10.0",
+    "pypinyin>=0.51.0",
+]
+ai = [
+    "edge-tts>=6.1.0",
+]
+all = [
+    "sherpa-onnx>=1.10.0",
+    "pypinyin>=0.51.0",
+    "edge-tts>=6.1.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+oopz-mus = "oopz_mus.__main__:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"oopz_mus.voice" = ["assets/*.html"]
+"oopz_mus.plugins.apex" = ["templates/*.html", "assets/badges/*.png"]
+"oopz_mus.plugins.deadlock" = ["templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

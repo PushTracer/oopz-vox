@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets & local configs
+.env
+config.yaml
+*.pem
+*.key
+
+# Runtime data (cached audio & downloaded ASR models)
+data/
+logs/
+*.log
+
+# Local agent / assistant workspace files
+.codex/
+GEMINI.md
+AGENTS.md
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

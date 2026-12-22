@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Deadlock 死锁 · 全服英雄胜率榜</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --paper: #f5e8d0;
+    --muted: #c0b29c;
+    --brass: #ddb578;
+    --edge: #594632;
+    --soul: #7ce3c1;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #100f0e;
+    color: var(--paper);
+    font: 15px/1.45 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  #card {
+    width: 920px;
+    padding: 28px 32px 21px;
+    border: 4px double #94744d;
+    border-top-color: #d3a974;
+    background:
+      radial-gradient(ellipse at 10% 0%, #473021 0, transparent 54%),
+      radial-gradient(ellipse at 100% 32%, #1c3430 0, transparent 62%),
+      repeating-linear-gradient(135deg, #faf0dc06 0 1px, transparent 1px 8px),
+      #100f0e;
+  }
+  header { padding-bottom: 13px; margin-bottom: 14px; border-bottom: 1px solid var(--edge); }
+  .wordmark { color: var(--brass); font: 700 18px Georgia, serif; letter-spacing: .18em; }
+  .title { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-top: 3px; }
+  h1 { margin: 0; font-size: 32px; letter-spacing: .04em; }
+  .window { color: var(--brass); font-size: 14px; }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; border: 1px solid var(--edge); background: #161715; }
+  .col-position { width: 66px; }
+  .col-hero { width: 224px; }
+  .col-win { width: 222px; }
+  th, td { text-align: right; padding: 6px 13px; }
+  th { background: #241e18; color: var(--muted); font-size: 12px; font-weight: 600; }
+  th:first-child, td:first-child { text-align: center; }
+  th:nth-child(2), th:nth-child(3), td:nth-child(2), td:nth-child(3) { text-align: left; }
+  td { border-top: 1px solid #3d352a; }
+  tbody tr:nth-child(even) { background: #ffffff05; }
+  .position { color: var(--muted); font: 700 19px Georgia, serif; }
+  tbody tr:nth-child(-n+3) .position { color: var(--brass); }
+  tbody tr:first-child { background: linear-gradient(90deg, #66374460, #263a3560); }
+  tbody tr:first-child .position { border-inline-start: 3px solid #ce7181; }
+  .meta-hero { display: flex; align-items: center; gap: 9px; font-weight: 700; overflow-wrap: anywhere; }
+  .emblem {
+    display: inline-grid;
+    grid-template: 100% / 100%;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    overflow: hidden;
+    border: 1px solid var(--edge);
+    background: radial-gradient(circle at 45% 28%, #375047, #1a1c18 74%);
+    color: var(--brass);
+    font-weight: 700;
+  }
+  .emblem img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+  .emblem img + .emblem-fallback { display: none; }
+  .win-cell { display: grid; grid-template-columns: minmax(0, 1fr) 63px; align-items: center; gap: 10px; }
+  .win-cell strong { text-align: right; color: var(--soul); }
+  .meter { display: block; height: 6px; overflow: hidden; background: #3b4035; }
+  .meter > span { display: block; height: 100%; background: linear-gradient(90deg, #348a77, var(--soul)); }
+  td.empty { padding: 16px 13px; color: var(--muted); }
+  footer { display: flex; justify-content: space-between; margin-top: 14px; color: var(--muted); font-size: 11px; }
+</style>
+</head>
+<body>
+<main id="card">
+  <header>
+    <div class="wordmark">DEADLOCK</div>
+    <div class="title"><h1>全服英雄胜率榜</h1><span class="window">近 14 天</span></div>
+  </header>
+  <table aria-label="全服英雄胜率榜">
+    <colgroup><col class="col-position"><col class="col-hero"><col class="col-win"><col span="3"></colgroup>
+    <thead><tr><th scope="col">排名</th><th scope="col">英雄</th><th scope="col">胜率</th><th scope="col">登场率</th><th scope="col">场均 KDA</th><th scope="col">统计场次</th></tr></thead>
+    <tbody>{{hero_rows_html}}</tbody>
+  </table>
+  <footer><span>数据来源 Deadlock API</span><span>更新时间 {{updated_at}}</span></footer>
+</main>
+</body>
+</html>

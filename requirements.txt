@@ -1,0 +1,6 @@
+oopz-sdk>=0.16.0
+aiohttp>=3.11,<4
+yt-dlp>=2024.12.0
+PyYAML>=6.0
+python-dotenv>=1.0.0
+numpy>=1.26.0

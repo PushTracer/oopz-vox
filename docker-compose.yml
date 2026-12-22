@@ -1,0 +1,12 @@
+services:
+  oopz-mus:
+    build: .
+    container_name: oopz-mus
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./data:/app/data
+    # Give Chromium enough shared memory for stable WebAudio + Agora RTC
+    shm_size: "1gb"
